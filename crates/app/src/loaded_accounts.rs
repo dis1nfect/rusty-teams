@@ -107,6 +107,8 @@ impl AccountsSetup {
 struct LoadedAccount {
     orgs: Entity<LoadedOrgs>,
     _subscription: Subscription,
+    /// Unread chats of the account change what the rail and its panel show.
+    _observation: Subscription,
 }
 
 pub struct LoadedAccounts {
@@ -141,6 +143,16 @@ pub struct OtherAccount {
     pub unread: usize,
 }
 
+/// A tile at the bottom of the rail: another account (`org` empty) or another org of the
+/// account the window shows.
+#[derive(Clone)]
+pub struct OtherPlace {
+    pub owner: Entity<AppState>,
+    pub org: Option<app_base::orgs::Org>,
+    pub name: String,
+    pub unread: usize,
+}
+
 /// Holds the process account and opens every account added before, showing the one the window
 /// showed last time.
 pub fn install(
@@ -164,6 +176,7 @@ pub fn install(
             primary_store,
             registry,
             accounts: vec![LoadedAccount {
+                _observation: cx.observe(&primary_orgs, |_, _, cx| cx.notify()),
                 orgs: primary_orgs,
                 _subscription: subscription,
             }],
@@ -222,10 +235,9 @@ fn load_registry(setup: &AccountsSetup, mut notice: impl FnMut(&'static str)) ->
             }
             Ok(true) => {}
         }
-        let instance = account.scoped(crate::SINGLE_INSTANCE_NAME);
-        if single_instance::is_running(&instance)
-            || single_instance::claim(&instance, false, "") != single_instance::Claim::Primary
-        {
+        // Another process runs this slot and holds its files: try again next time. Not a claim:
+        // that would hold the slot's name until quit and keep a later standalone start of it out.
+        if single_instance::is_running(&account.scoped(crate::SINGLE_INSTANCE_NAME)) {
             return true;
         }
         if let Some(key) = crate::sign_out::finish_pending(&account) {
@@ -299,6 +311,85 @@ impl LoadedAccounts {
             .iter()
             .map(|account| account.orgs.read(cx).home().clone())
             .collect()
+    }
+
+    /// The chats and channels of every org of every account the window does not show, and the
+    /// new chats of orgs nobody opened yet, for the rail's panel (ADR 0043). Unfiltered.
+    pub fn other_activity(
+        &self,
+        cx: &App,
+    ) -> Vec<crate::views::other_activity::Entry<Entity<AppState>>> {
+        use crate::views::other_activity::{entries_of, watched_entries};
+        let shown = self.shown_state(cx);
+        let new_messages = app_base::ui_locale::tr("other_activity.new_messages");
+        let mut entries = Vec::new();
+        for account in &self.accounts {
+            let orgs = account.orgs.read(cx);
+            let home = orgs.home().clone();
+            let states = orgs.states();
+            let (account_name, _) = account_label(&home, cx);
+            let mut loaded = std::collections::HashSet::new();
+            for state in &states {
+                let read = state.read(cx);
+                if let Some(org) = read.org() {
+                    loaded.insert(org.id.clone());
+                }
+                if *state == shown {
+                    continue;
+                }
+                let place = read
+                    .org()
+                    .map(|org| org.name.clone())
+                    .unwrap_or_else(|| account_name.clone());
+                entries.extend(entries_of(state, &place, &read.sidebar));
+            }
+            let home_state = home.read(cx);
+            for (org_id, chats) in &home_state.org_unread {
+                if loaded.contains(org_id) {
+                    continue;
+                }
+                if let Some(org) = home_state.orgs.list.iter().find(|org| &org.id == org_id) {
+                    entries.extend(watched_entries(&home, org, chats, &new_messages));
+                }
+            }
+        }
+        entries
+    }
+
+    /// The tiles at the bottom of the rail: every other account, and every other org of the
+    /// account the window shows, each with its unread chats.
+    pub fn other_places(&self, cx: &App) -> Vec<OtherPlace> {
+        let shown_home = self.accounts[self.shown].orgs.read(cx).home().clone();
+        let shown_state = self.shown_state(cx);
+        let home = shown_home.read(cx);
+        let mut places: Vec<OtherPlace> = home
+            .switchable_orgs()
+            .iter()
+            .filter(|org| {
+                Some(org.id.as_str()) != shown_state.read(cx).org().map(|own| own.id.as_str())
+            })
+            .map(|org| OtherPlace {
+                owner: shown_home.clone(),
+                org: Some(org.clone()),
+                name: org.name.clone(),
+                unread: home.org_unread_count(org),
+            })
+            .collect();
+        places.extend(self.others(cx).into_iter().map(|other| {
+            let name = other
+                .home
+                .read(cx)
+                .org()
+                .map(|org| org.name.clone())
+                .unwrap_or_else(|| other.label.clone());
+            OtherPlace {
+                owner: other.home,
+                org: None,
+                name,
+                unread: other.unread,
+            }
+        }));
+        places
     }
 
     /// Whether `state` belongs to the account the process was started for.
@@ -537,6 +628,7 @@ impl LoadedAccounts {
         let orgs = loaded_orgs::install(state, guests, false, cx);
         let subscription = cx.subscribe(&orgs, Self::on_orgs_event);
         self.accounts.push(LoadedAccount {
+            _observation: cx.observe(&orgs, |_, _, cx| cx.notify()),
             orgs,
             _subscription: subscription,
         });
@@ -754,6 +846,20 @@ mod tests {
             })
         });
         assert_eq!(others_unread(&accounts, cx), 1);
+        cx.update(|cx| {
+            let loaded = accounts.read(cx);
+            // The rail: one tile for the first account, with its unread chat.
+            let places = loaded.other_places(cx);
+            assert_eq!(places.len(), 1);
+            assert_eq!(places[0].owner, primary);
+            assert!(places[0].org.is_none() && places[0].unread == 1);
+            // Its panel: the new chat of the guest org nobody opened, opened through the home org.
+            let activity = loaded.other_activity(cx);
+            assert_eq!(activity.len(), 1);
+            assert_eq!(activity[0].owner, primary);
+            assert_eq!(activity[0].org.as_ref(), Some(&guest));
+            assert_eq!(activity[0].place, "Fabrikam");
+        });
         cx.update(|cx| primary.update(cx, |state, cx| state.switch_org(&guest, None, cx)));
         cx.run_until_parked();
         cx.update(|cx| {

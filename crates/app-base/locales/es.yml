@@ -823,3 +823,10 @@ regional:
     pl: Polonia
     se: Suecia
     us: Estados Unidos
+other_activity:
+  title: "Actividad en otras cuentas y organizaciones"
+  unread: "No leídos"
+  channels: "Canales"
+  chats: "Chats"
+  empty: "No encontramos ningún resultado."
+  new_messages: "Mensajes nuevos"

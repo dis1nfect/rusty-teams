@@ -2635,3 +2635,10 @@ errors:
     devtools: "devtools: %{error}"
     parse: "unexpected response: %{error}"
     launch: "launch failed: %{error}"
+other_activity:
+  title: "Activity in other accounts and orgs"
+  unread: "Unread"
+  channels: "Channels"
+  chats: "Chats"
+  empty: "We couldn't find any results."
+  new_messages: "New messages"

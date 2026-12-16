@@ -823,3 +823,10 @@ regional:
     pl: Polen
     se: Zweden
     us: Verenigde Staten
+other_activity:
+  title: "Activiteit in andere accounts en organisaties"
+  unread: "Ongelezen"
+  channels: "Kanalen"
+  chats: "Chats"
+  empty: "We hebben geen resultaten gevonden."
+  new_messages: "Nieuwe berichten"

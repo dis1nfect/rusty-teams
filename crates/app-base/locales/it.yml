@@ -939,3 +939,10 @@ typing:
   tooltip_one: "%{name} sta scrivendo"
   tooltip_two: "%{first} e %{second} stanno scrivendo"
   tooltip_many: Stanno scrivendo
+other_activity:
+  title: "Attività in altri account e organizzazioni"
+  unread: "Non letti"
+  channels: "Canali"
+  chats: "Chat"
+  empty: "Non è stato trovato alcun risultato."
+  new_messages: "Nuovi messaggi"
