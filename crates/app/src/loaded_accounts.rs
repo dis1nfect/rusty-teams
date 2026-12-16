@@ -603,7 +603,18 @@ impl LoadedAccounts {
         #[cfg(not(windows))]
         session.start(&arguments, &self.setup.user_input);
         self.setup.exit.add(&session);
-        let (store, mode, guests) = (session.store.clone(), session.mode, session.guests());
+        let (store, mut mode, mut guests) = (session.store.clone(), session.mode, session.guests());
+        // The demo's pictures come from the network only when the first account loads them too;
+        // tests never do, and a download finishing on another thread breaks their determinism.
+        let demo_downloads = self.accounts[0]
+            .orgs
+            .read(cx)
+            .home()
+            .read(cx)
+            .mode
+            .demo_downloads;
+        mode.demo_downloads = demo_downloads;
+        guests.mode.demo_downloads = demo_downloads;
         let mut events = None;
         let state = cx.new(|_| {
             let mut state = AppState::new(store, mode);
