@@ -44,7 +44,6 @@ const SIGN_IN_BADGE_SIZE: f32 = 14.;
 const SIGN_IN_BADGE_ICON_SIZE: f32 = 10.;
 const ORG_SIGN_IN_TAG: &str = "shell/title-bar/own-status/org-sign-in";
 pub(crate) const ACCOUNTS_TAG: &str = "shell/title-bar/accounts";
-const ACCOUNT_AVATAR_SIZE: f32 = 24.;
 
 /// The warning sign Teams puts on an org that needs the user to sign in again, with its tooltip.
 fn sign_in_sign(id: &'static str) -> Stateful<Div> {
@@ -181,6 +180,8 @@ fn header(context: &MenuContext, cx: &App) -> Div {
         theme::surface(),
     );
     let sign_out_app = context.app.clone();
+    // Teams names the org the window shows above the profile, with "Sign out" beside it.
+    let org_name = state.org().map(|org| org.name.clone()).unwrap_or_default();
     let line = |text: String, color: Hsla| {
         div()
             .w_full()
@@ -189,10 +190,23 @@ fn header(context: &MenuContext, cx: &App) -> Div {
             .text_color(color)
             .child(text)
     };
-    h_flex()
-        .w(px(MENU_WIDTH - HEADER_INSET))
-        .ml(px(-(ICON_COLUMN + 4.)))
-        .py(px(6.))
+    let org_row = h_flex()
+        .w_full()
+        .gap(px(8.))
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(14.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(theme::text())
+                .child(org_name),
+        )
+        .child(sign_out_link(sign_out_app));
+    let profile = h_flex()
+        .w_full()
         .gap(px(10.))
         .items_center()
         .child(avatar)
@@ -201,21 +215,13 @@ fn header(context: &MenuContext, cx: &App) -> Div {
                 .flex_1()
                 .min_w_0()
                 .child(
-                    h_flex()
+                    div()
                         .w_full()
-                        .gap(px(8.))
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme::text())
-                                .child(context.person.display_name.clone()),
-                        )
-                        .child(sign_out_link(sign_out_app)),
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(context.person.display_name.clone()),
                 )
                 .child(line(context.email.clone(), theme::text_muted()))
                 .child(
@@ -237,7 +243,14 @@ fn header(context: &MenuContext, cx: &App) -> Div {
                         .clone()
                         .map(|note| line(note, theme::text_soft())),
                 ),
-        )
+        );
+    v_flex()
+        .w(px(MENU_WIDTH - HEADER_INSET))
+        .ml(px(-(ICON_COLUMN + 4.)))
+        .py(px(6.))
+        .gap(px(10.))
+        .child(org_row)
+        .child(profile)
 }
 
 /// Top right of the account card, where Teams puts it.
@@ -275,8 +288,7 @@ fn status_menu(
             header(&header_context, cx)
         }))
         .separator();
-    let popup = org_items(popup, &context.app, cx);
-    account_items(popup, cx)
+    let popup = org_items(popup, &context.app, cx)
         .submenu_with_icon(
             Some(status_icon(context.summary.presence)),
             row_label,
@@ -292,7 +304,9 @@ fn status_menu(
                 .on_click(move |_, _, cx| {
                     message_app.update(cx, |state, cx| state.request_status_message(cx));
                 }),
-        )
+        );
+    // Teams lists the other accounts below the status rows, then "Add another account".
+    account_items(popup, cx)
 }
 
 /// One row per organization of the account, the open one checked and the others with their
@@ -359,7 +373,7 @@ fn account_items(popup: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
     if others.is_empty() && !can_add {
         return popup;
     }
-    let popup = others.into_iter().fold(popup, |popup, other| {
+    let popup = others.into_iter().fold(popup.separator(), |popup, other| {
         let accounts = accounts.clone();
         let home = other.home.clone();
         popup.item(
@@ -370,28 +384,46 @@ fn account_items(popup: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
             ),
         )
     });
-    let popup = if can_add {
-        popup.item(
-            PopupMenuItem::new(tr("status_menu.add_account"))
-                .icon(menu_icon(IconName::Plus))
-                .on_click(move |_, _, cx| {
-                    accounts.update(cx, |accounts, cx| accounts.add_account(cx));
-                }),
+    if !can_add {
+        return popup;
+    }
+    popup
+        .separator()
+        .item(
+            PopupMenuItem::element(|_, _| add_account_row()).on_click(move |_, _, cx| {
+                accounts.update(cx, |accounts, cx| accounts.add_account(cx));
+            }),
         )
-    } else {
-        popup
-    };
-    popup.separator()
 }
 
+/// A row that starts at the menu's left edge like the profile in the header, where Teams puts
+/// the pictures of the accounts.
+fn account_row_frame() -> Div {
+    h_flex()
+        .w(px(MENU_WIDTH - HEADER_INSET))
+        .ml(px(-(ICON_COLUMN + 4.)))
+        .py(px(6.))
+        .gap(px(10.))
+        .items_center()
+}
+
+/// Another account as Teams lists it: picture with presence, name in bold, email below.
 fn account_row(other: &crate::loaded_accounts::OtherAccount, cx: &App) -> Div {
     let state = other.home.read(cx);
     let user_id = state.directory.me.as_ref().map(|me| me.user_id.clone());
-    let avatar = person_avatar(
-        &state.directory,
-        user_id.as_deref(),
-        &other.label,
-        ACCOUNT_AVATAR_SIZE,
+    let presence = state
+        .directory
+        .presence_of(user_id.as_deref().unwrap_or_default());
+    let avatar = with_presence(
+        person_avatar(
+            &state.directory,
+            user_id.as_deref(),
+            &other.label,
+            HEADER_AVATAR_SIZE,
+        ),
+        presence,
+        HEADER_AVATAR_SIZE,
+        theme::surface(),
     );
     let email = (!other.email.is_empty() && other.email != other.label).then(|| {
         div()
@@ -401,16 +433,21 @@ fn account_row(other: &crate::loaded_accounts::OtherAccount, cx: &App) -> Div {
             .text_color(theme::text_muted())
             .child(other.email.clone())
     });
-    h_flex()
-        .w_full()
-        .gap(px(8.))
-        .items_center()
+    account_row_frame()
         .child(avatar)
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(div().w_full().truncate().child(other.label.clone()))
+                .child(
+                    div()
+                        .w_full()
+                        .truncate()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme::text())
+                        .child(other.label.clone()),
+                )
                 .children(email),
         )
         .when(other.unread > 0, |row| {
@@ -419,6 +456,32 @@ fn account_row(other: &crate::loaded_accounts::OtherAccount, cx: &App) -> Div {
                 false,
             ))
         })
+}
+
+/// "Add another account" with the round person-plus sign Teams shows in the picture column.
+fn add_account_row() -> Div {
+    account_row_frame()
+        .child(
+            div()
+                .flex_none()
+                .size(px(HEADER_AVATAR_SIZE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_full()
+                .bg(theme::surface_raised())
+                .child(icon(IconName::UserPlus, 16., theme::text())),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::text())
+                .child(tr("status_menu.add_account")),
+        )
 }
 
 /// The title-bar button while the shown account has no profile yet (its sign-in or the email
