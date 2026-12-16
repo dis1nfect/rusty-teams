@@ -1815,7 +1815,7 @@ const HEADER_DIVIDER_HEIGHT: f32 = 20.;
 
 impl Render for ConversationView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = theme::surface();
+        let background = app_base::mods::glass_panel(theme::surface());
         let mut root = v_flex()
             .when(!self.pinned, |root| {
                 root.debug_selector(|| "shell/islands/main".into())
@@ -2136,6 +2136,19 @@ impl Render for ConversationView {
                             .object_fit(ObjectFit::Cover)
                             .opacity(background.opacity)
                     }))
+                    .children(
+                        app_base::mods::active()
+                            .chat_background
+                            .filter(|background| background.dim > 0.)
+                            .map(|background| {
+                                div().absolute().top_0().left_0().size_full().bg(hsla(
+                                    0.,
+                                    0.,
+                                    0.,
+                                    background.dim,
+                                ))
+                            }),
+                    )
                     .child(record_bounds(&self.timeline_bounds, timeline_top_inset))
                     .on_scroll_wheel(cx.listener(|this, _, _, cx| {
                         this.close_reaction_details(cx);

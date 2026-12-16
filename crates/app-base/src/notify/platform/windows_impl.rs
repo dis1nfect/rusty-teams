@@ -601,6 +601,11 @@ fn open_sound_sink() -> Option<rodio::MixerDeviceSink> {
 }
 
 pub fn play_mp3_until(bytes: Vec<u8>, looped: bool, stop: Arc<AtomicBool>) {
+    play_mp3_until_at(bytes, looped, stop, 1.);
+}
+
+/// Like [`play_mp3_until`] at `volume`, 0 to 1.
+pub fn play_mp3_until_at(bytes: Vec<u8>, looped: bool, stop: Arc<AtomicBool>, volume: f32) {
     std::thread::spawn(move || {
         let Some(mut sink) = open_sound_sink() else {
             return;
@@ -610,6 +615,7 @@ pub fn play_mp3_until(bytes: Vec<u8>, looped: bool, stop: Arc<AtomicBool>) {
             let Ok(player) = rodio::play(sink.mixer(), Cursor::new(bytes.clone())) else {
                 return;
             };
+            player.set_volume(volume);
             while !player.empty() {
                 if stop.load(Ordering::SeqCst) {
                     player.stop();

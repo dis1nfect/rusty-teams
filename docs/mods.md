@@ -72,15 +72,18 @@ so check the spelling.
   "description": "What it does.",
   "theme": {
     "base": "teams",
-    "dark": { "accent": "#1e90ff", "background": "#08111f" },
-    "light": { "accent": "#0a66c2" }
+    "dark": { "accent": "#1e90ff", "background": "#08111f", "rail_icon_active": "#ff4fa3" },
+    "light": { "accent": "#0a66c2" },
+    "account_accents": { "@school.example": "#e0a100" }
   },
   "sounds": {
     "notification": "ping.mp3",
     "urgent": "alarm.mp3",
-    "ringtone": "ring.mp3"
+    "ringtone": "ring.mp3",
+    "volume": 0.6
   },
-  "chat_background": { "image": "waves.jpg", "opacity": 0.25 }
+  "chat_background": { "image": "waves.jpg", "opacity": 0.25, "dim": 0.2 },
+  "glass": { "opacity": 0.8 }
 }
 ```
 
@@ -91,6 +94,7 @@ so check the spelling.
 | `theme` | Colors, see [Colors](#colors). |
 | `sounds` | MP3 files, see [Sounds](#sounds). |
 | `chat_background` | A picture, see [Chat background](#chat-background). |
+| `glass` | A frosted-glass window, see [Frosted glass](#frosted-glass). |
 
 File paths are relative to the mod's own folder. Subfolders are fine (`"sounds/ping.mp3"`).
 Absolute paths and paths containing `..` are refused.
@@ -112,6 +116,13 @@ Absolute paths and paths containing `..` are refused.
 - The high-contrast theme is never changed.
 - Unknown color names are ignored.
 
+Two extra names color only the icons and labels in the left rail: `rail_icon_active` (the selected
+one) and `rail_icon` (the others).
+
+`account_accents` gives each account its own accent color, so you can see which one the window
+shows. The key is an email address or its ending, such as `@school.example`; the longest match wins.
+It sets `accent`, `accent_strong` and `accent_text` in dark and light mode.
+
 | Group | Names |
 |---|---|
 | Backgrounds | `background`, `surface`, `surface_raised`, `row_hover`, `reply_surface`, `drop_background`, `selection` |
@@ -131,7 +142,8 @@ and light mode.
 
 ## Sounds
 
-Each sound is an MP3 file of at most 5 MB.
+Each sound is an MP3 file of at most 5 MB. `volume`, from 0 to 1, sets how loud all sounds of the
+mod play; without it they play at full volume.
 
 | Field | Replaces | Loops |
 |---|---|---|
@@ -161,8 +173,20 @@ The call and meeting fields need preview 4 or later. An older version rejects th
 - The picture is drawn behind the messages of every chat and channel, scaled to fill the area.
 - `opacity` is how strongly the picture shows, from 0 to 1. The default is 0.25. Low values keep
   messages easy to read.
+- `dim`, from 0 to 1, lays a black layer over the picture so text stays readable. Default 0.
 - Only you see it. A background that other people see is not possible: it would need data on the
   Teams server, which this project does not write.
+
+## Frosted glass
+
+```json
+"glass": { "opacity": 0.8 }
+```
+
+The window shows your desktop blurred behind it, and the chat list and conversation are
+see-through. `opacity` runs from 0.3 (very see-through) to 1, and is 0.8 by default. It is not
+used in high contrast. How strong the blur looks depends on your system; if text is hard to read,
+raise `opacity`.
 
 ## Several mods
 

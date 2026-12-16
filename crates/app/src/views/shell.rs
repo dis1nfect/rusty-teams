@@ -271,6 +271,8 @@ pub struct AppShell {
     manage_team_page: Entity<ManageTeamPage>,
     calls_page: Entity<CallsPage>,
     calendar_shown: bool,
+    /// Whether the window was set to show the desktop blurred behind it.
+    glass_window: bool,
     calls_shown: bool,
     shown_quick_view: Option<QuickView>,
     conversation: Entity<ConversationView>,
@@ -627,6 +629,7 @@ impl AppShell {
             manage_team_page,
             calls_page,
             calendar_shown: false,
+            glass_window: app_base::mods::glass().is_some(),
             calls_shown: false,
             shown_quick_view: None,
             conversation,
@@ -1357,6 +1360,25 @@ impl AppShell {
 }
 
 impl AppShell {
+    /// Keeps the window's blur and the account's accent in step with the mods (ADR 0044).
+    fn follow_mods(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let glass = app_base::mods::glass().is_some();
+        if glass != self.glass_window {
+            self.glass_window = glass;
+            window.set_background_appearance(if glass {
+                WindowBackgroundAppearance::Blurred
+            } else {
+                WindowBackgroundAppearance::Opaque
+            });
+        }
+        if app_base::mods::follow_account(&self.state.read(cx).own_email) {
+            cx.defer(|cx| {
+                crate::theme::apply(cx);
+                cx.refresh_windows();
+            });
+        }
+    }
+
     fn render_splash(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.state.read(cx).mode.needs_email_prompt {
             // The cold-start email prompt (ADR 0031) owns the screen instead; there is no
@@ -1499,6 +1521,7 @@ impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let wide_title_bar = f32::from(window.viewport_size().width)
             >= super::status_menu::ORG_NAME_MIN_WINDOW_WIDTH;
+        self.follow_mods(window, cx);
         let open_dialogs = [
             self.state.read(cx).task_dialog.is_some(),
             self.forward_dialog.is_some(),
@@ -1817,7 +1840,11 @@ impl Render for AppShell {
             }))
             .relative()
             .size_full()
-            .bg(theme::background())
+            .bg(if app_base::mods::glass().is_some() {
+                transparent_black()
+            } else {
+                theme::background()
+            })
             .window_corners(window, cx)
             .text_color(theme::text())
             .text_size(px(14.))

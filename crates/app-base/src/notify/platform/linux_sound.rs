@@ -89,6 +89,11 @@ pub(crate) fn device_matches_key(device_id: &str, device_name: &str, key: &str) 
         || (key_lower.len() >= 4 && name_lower.contains(&key_lower))
 }
 
+thread_local! {
+    /// The volume of the sound this playback thread plays.
+    static VOLUME: std::cell::Cell<f32> = const { std::cell::Cell::new(1.) };
+}
+
 struct Decoded {
     rate: u32,
     channels: u16,
@@ -100,7 +105,8 @@ fn decode(bytes: &[u8]) -> Result<Decoded, String> {
         .map_err(|error| format!("cannot decode notification sound: {error}"))?;
     let rate = decoder.sample_rate().get();
     let channels = decoder.channels().get();
-    let samples = decoder.collect();
+    let volume = VOLUME.get();
+    let samples = decoder.map(|sample| sample * volume).collect();
     Ok(Decoded {
         rate,
         channels,
@@ -121,6 +127,7 @@ fn play_on_rodio(
         }
         let player = rodio::play(sink.mixer(), Cursor::new(bytes.clone()))
             .map_err(|error| format!("cannot decode notification sound: {error}"))?;
+        player.set_volume(VOLUME.get());
         while !player.empty() {
             if stop.load(Ordering::SeqCst) {
                 player.stop();
@@ -494,7 +501,13 @@ fn play(bytes: Vec<u8>, looped: bool, stop: Arc<AtomicBool>) -> Result<(), Strin
 }
 
 pub fn play_mp3_until(bytes: Vec<u8>, looped: bool, stop: Arc<AtomicBool>) {
+    play_mp3_until_at(bytes, looped, stop, 1.);
+}
+
+/// Like [`play_mp3_until`] at `volume`, 0 to 1.
+pub fn play_mp3_until_at(bytes: Vec<u8>, looped: bool, stop: Arc<AtomicBool>, volume: f32) {
     std::thread::spawn(move || {
+        VOLUME.set(volume);
         if let Err(error) = play(bytes, looped, stop) {
             crate::diagnostics::record(format!("sound: {error}"));
         }

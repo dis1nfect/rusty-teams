@@ -523,8 +523,8 @@ impl NotificationCenter {
     }
 
     fn play_notification_sound(&self, cx: &App) {
-        if let Some(path) = app_base::mods::active().notification_sound {
-            crate::mods::play_sound(path, cx);
+        if let Some(sound) = app_base::mods::active().notification_sound {
+            crate::mods::play_sound(sound, cx);
             return;
         }
         let file_name = self.settings.sounds.notification_sound_type.file_name();
@@ -532,8 +532,8 @@ impl NotificationCenter {
     }
 
     fn play_urgent_sound(&self, cx: &App) {
-        if let Some(path) = app_base::mods::active().urgent_sound {
-            crate::mods::play_sound(path, cx);
+        if let Some(sound) = app_base::mods::active().urgent_sound {
+            crate::mods::play_sound(sound, cx);
             return;
         }
         let file_name = self.settings.sounds.urgent_sound_type.file_name();
@@ -1387,7 +1387,7 @@ impl NotificationCenter {
                 .remove(&CallSound::Ringtone)
                 .filter(|_| ringtone != Ringtone::Beep);
             self.ring_tone = Some(match replacement {
-                Some(path) => sound_cache::start_file(path, true, cx),
+                Some(sound) => sound_cache::start_file(sound.path, true, sound.volume, cx),
                 None => sound_cache::start(ringtone.file_name(), true, cx),
             });
         }
@@ -2656,7 +2656,7 @@ fn sync_loop(handle: &mut Option<SoundHandle>, audible: bool, tone: CallTone, cx
     match (audible, handle.is_some()) {
         (true, false) => {
             *handle = Some(match mod_tone(tone) {
-                Some(path) => sound_cache::start_file(path, true, cx),
+                Some(sound) => sound_cache::start_file(sound.path, true, sound.volume, cx),
                 None => sound_cache::start(tone.file_name(), true, cx),
             })
         }
@@ -2666,7 +2666,7 @@ fn sync_loop(handle: &mut Option<SoundHandle>, audible: bool, tone: CallTone, cx
 }
 
 /// The file an enabled mod plays in place of `tone`.
-fn mod_tone(tone: CallTone) -> Option<std::path::PathBuf> {
+fn mod_tone(tone: CallTone) -> Option<app_base::mods::ModSound> {
     let kind = match tone {
         CallTone::OutgoingRinging => CallSound::Ringback,
         CallTone::Reconnecting => CallSound::Reconnecting,
@@ -2680,7 +2680,7 @@ fn mod_tone(tone: CallTone) -> Option<std::path::PathBuf> {
 
 fn play_tone(tone: CallTone, cx: &App) {
     match mod_tone(tone) {
-        Some(path) => crate::mods::play_sound(path, cx),
+        Some(sound) => crate::mods::play_sound(sound, cx),
         None => sound_cache::play(tone.file_name(), cx),
     }
 }

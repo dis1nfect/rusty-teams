@@ -78,7 +78,11 @@ pub fn apply(cx: &mut App) {
         }
         theme.radius_lg = px(10.);
         let colors = &mut theme.colors;
-        colors.background = color(palette().background);
+        // A mod's frosted-glass window (ADR 0044) lets the blurred desktop through.
+        colors.background = match crate::mods::glass() {
+            Some(opacity) => color(palette().background).opacity(opacity),
+            None => color(palette().background),
+        };
         colors.foreground = color(palette().foreground);
         colors.border = color(palette().border);
         colors.muted = color(palette().border);
@@ -108,7 +112,11 @@ pub fn apply(cx: &mut App) {
         colors.caret = color(palette().accent);
         colors.input = color(palette().border_strong);
         colors.selection = color_with_alpha(palette().selection);
-        colors.title_bar = color(palette().background);
+        colors.title_bar = if crate::mods::glass().is_some() {
+            gpui_kit::transparent_black()
+        } else {
+            color(palette().background)
+        };
         colors.title_bar_border = color(palette().border);
         colors.status_bar = color(palette().background);
         colors.status_bar_border = color(palette().border);

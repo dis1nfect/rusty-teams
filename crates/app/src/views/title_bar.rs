@@ -322,7 +322,12 @@ impl RenderOnce for TitleBarRow {
             .on_close_window(move |event, window, cx| on_close(event, window, cx))
             .h(px(TITLE_BAR_HEIGHT))
             .border_b_0()
-            .bg(theme::background())
+            // With a glass window the window's own translucent fill shows here.
+            .bg(if app_base::mods::glass().is_some() {
+                transparent_black()
+            } else {
+                theme::background()
+            })
             .child(row);
         let on_search = self.on_search;
         div()

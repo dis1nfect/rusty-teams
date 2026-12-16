@@ -14,7 +14,7 @@ pub(crate) const MODS_TAG: &str = "settings/mods";
 /// What a mod changes, for the line under its name.
 fn parts(found: &app_base::mods::Mod) -> String {
     let mut parts = Vec::new();
-    if found.theme.is_some() {
+    if found.theme.is_some() || found.glass.is_some() {
         parts.push(tr("settings.mods.theme"));
     }
     if found.notification_sound.is_some()

@@ -2413,7 +2413,7 @@ impl Render for SidebarView {
             .w_full()
             .h_full()
             .flex_none()
-            .bg(theme::surface())
+            .bg(app_base::mods::glass_panel(theme::surface()))
             .rounded(px(10.))
             .overflow_hidden()
             .children(header)
