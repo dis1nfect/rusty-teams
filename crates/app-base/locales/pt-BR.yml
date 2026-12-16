@@ -30,7 +30,7 @@ common:
   open: Abrir
   quit: Encerrar
 notice:
-  restart_after_call: "O Rusty Teams será reiniciado para adicionar a conta quando a chamada terminar."
+  restart_after_call: "O Rusty Teams será reiniciado quando a chamada terminar."
   generic_detail: "Algo deu errado: %{detail}"
   refused_org_no_sign_in: "%{name} solicita um login que o Rusty Teams ainda não consegue exibir aqui, então sua organização inicial está aberta"
   refused_org: "O login em %{name} não foi concluído, então sua organização inicial está aberta. Mude para %{name} novamente para tentar de novo."

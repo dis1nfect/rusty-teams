@@ -30,7 +30,7 @@ common:
   open: Otwórz
   quit: Zakończ
 notice:
-  restart_after_call: "Rusty Teams uruchomi się ponownie, aby dodać konto, gdy połączenie się zakończy."
+  restart_after_call: "Rusty Teams uruchomi się ponownie po zakończeniu rozmowy."
   generic_detail: "Coś poszło nie tak: %{detail}"
   refused_org_no_sign_in: "%{name} wymaga logowania, którego Rusty Teams nie umie jeszcze tu pokazać, więc otwarto Twoją organizację macierzystą"
   refused_org: "Logowanie do %{name} nie zostało dokończone, więc otwarto Twoją organizację macierzystą. Przełącz się ponownie na %{name}, aby spróbować jeszcze raz."

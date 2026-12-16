@@ -37,7 +37,7 @@ common:
   search: "Suchen"
   unknown: "Unbekannt"
 notice:
-  restart_after_call: "Rusty Teams startet neu, um das Konto hinzuzufügen, sobald der Anruf beendet ist."
+  restart_after_call: "Rusty Teams startet nach dem Anruf neu."
   generic_detail: "Etwas ist schiefgelaufen: %{detail}"
   refused_org_no_sign_in: "%{name} verlangt eine Anmeldung, die Rusty Teams hier noch nicht anzeigen kann, darum ist deine Stammorganisation geöffnet"
   refused_org: "Die Anmeldung bei %{name} wurde nicht abgeschlossen, darum ist deine Stammorganisation geöffnet. Wechsle erneut zu %{name}, um es nochmal zu versuchen."
