@@ -541,7 +541,10 @@ mod tests {
         let theme = ocean.theme.as_ref().unwrap();
         assert!(theme.dark.contains(&("accent".to_owned(), 0x1e90ff)));
         assert_eq!(
-            ocean.notification_sound,
+            ocean
+                .notification_sound
+                .as_ref()
+                .map(|sound| sound.path.clone()),
             Some(root.path().join("ocean/ping.mp3"))
         );
         // A path out of the mod's folder is refused, and named as a problem.
