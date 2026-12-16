@@ -44,6 +44,27 @@ struct ThemeManifest {
 struct SoundsManifest {
     notification: Option<String>,
     urgent: Option<String>,
+    ringtone: Option<String>,
+    ringback: Option<String>,
+    reconnecting: Option<String>,
+    meeting_joined: Option<String>,
+    call_ended: Option<String>,
+    meeting_left: Option<String>,
+    meeting_reminder: Option<String>,
+}
+
+/// The sounds of calls and meetings a mod can replace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CallSound {
+    /// An incoming call; the short beep for a second call stays.
+    Ringtone,
+    /// The other side is ringing.
+    Ringback,
+    Reconnecting,
+    MeetingJoined,
+    CallEnded,
+    MeetingLeft,
+    MeetingReminder,
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,6 +103,7 @@ pub struct Mod {
     pub theme: Option<ModTheme>,
     pub notification_sound: Option<PathBuf>,
     pub urgent_sound: Option<PathBuf>,
+    pub call_sounds: BTreeMap<CallSound, PathBuf>,
     pub chat_background: Option<ChatBackground>,
     pub problems: Vec<String>,
 }
@@ -92,6 +114,7 @@ impl Mod {
         self.theme.is_some()
             || self.notification_sound.is_some()
             || self.urgent_sound.is_some()
+            || !self.call_sounds.is_empty()
             || self.chat_background.is_some()
     }
 }
@@ -131,6 +154,7 @@ fn read_mod(id: &str, folder: &Path) -> Mod {
         theme: None,
         notification_sound: None,
         urgent_sound: None,
+        call_sounds: BTreeMap::new(),
         chat_background: None,
         problems: Vec::new(),
     };
@@ -167,6 +191,19 @@ fn read_mod(id: &str, folder: &Path) -> Mod {
         found.urgent_sound = sounds
             .urgent
             .and_then(|file| sound(folder, &file, &mut found.problems));
+        for (kind, file) in [
+            (CallSound::Ringtone, sounds.ringtone),
+            (CallSound::Ringback, sounds.ringback),
+            (CallSound::Reconnecting, sounds.reconnecting),
+            (CallSound::MeetingJoined, sounds.meeting_joined),
+            (CallSound::CallEnded, sounds.call_ended),
+            (CallSound::MeetingLeft, sounds.meeting_left),
+            (CallSound::MeetingReminder, sounds.meeting_reminder),
+        ] {
+            if let Some(path) = file.and_then(|file| sound(folder, &file, &mut found.problems)) {
+                found.call_sounds.insert(kind, path);
+            }
+        }
     }
     if let Some(background) = manifest.chat_background {
         match inside(folder, &background.image) {
@@ -248,6 +285,7 @@ pub struct Active {
     pub theme: Option<ModTheme>,
     pub notification_sound: Option<PathBuf>,
     pub urgent_sound: Option<PathBuf>,
+    pub call_sounds: BTreeMap<CallSound, PathBuf>,
     pub chat_background: Option<ChatBackground>,
 }
 
@@ -263,6 +301,12 @@ impl Active {
             }
             if active.urgent_sound.is_none() {
                 active.urgent_sound = found.urgent_sound.clone();
+            }
+            for (kind, path) in &found.call_sounds {
+                active
+                    .call_sounds
+                    .entry(*kind)
+                    .or_insert_with(|| path.clone());
             }
             if active.chat_background.is_none() {
                 active.chat_background = found.chat_background.clone();
@@ -416,6 +460,42 @@ mod tests {
         for (name, color) in theme.dark.iter().chain(&theme.light) {
             assert!(palette.set_color(name, *color), "{name}");
         }
+    }
+
+    #[test]
+    fn call_sounds_are_read_and_the_first_mod_wins_each() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("a");
+        write(
+            &first,
+            MANIFEST_FILE,
+            br#"{ "sounds": { "ringtone": "r.mp3", "call_ended": "missing.mp3" } }"#,
+        );
+        write(&first, "r.mp3", b"ID3");
+        let second = root.path().join("b");
+        write(
+            &second,
+            MANIFEST_FILE,
+            br#"{ "sounds": { "ringtone": "r.mp3", "ringback": "b.mp3" } }"#,
+        );
+        write(&second, "r.mp3", b"ID3");
+        write(&second, "b.mp3", b"ID3");
+        let mods = scan(root.path());
+        assert!(mods[0].changes_something());
+        assert!(
+            mods[0]
+                .problems
+                .iter()
+                .any(|problem| problem.contains("missing"))
+        );
+        let active = Active::from_mods(&mods, &parse_enabled("a\nb"));
+        assert!(active.call_sounds[&super::CallSound::Ringtone].ends_with("a/r.mp3"));
+        assert!(active.call_sounds[&super::CallSound::Ringback].ends_with("b/b.mp3"));
+        assert!(
+            !active
+                .call_sounds
+                .contains_key(&super::CallSound::CallEnded)
+        );
     }
 
     #[test]

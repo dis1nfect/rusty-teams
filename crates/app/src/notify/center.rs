@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use app_base::mods::CallSound;
 use chrono::{DateTime, Local, Offset, Utc};
 use gpui_kit::*;
 use store::Sidebar;
@@ -1336,13 +1337,13 @@ impl NotificationCenter {
         let busy = self.environment(&self.app, "", cx).busy();
         if meeting_start_sound(&self.settings, busy) && !self.reminders_quiet(cx) && !self.demo_mode
         {
-            sound_cache::play(CallTone::MeetingReminder.file_name(), cx);
+            play_tone(CallTone::MeetingReminder, cx);
         }
     }
 
     fn on_call_tone(&mut self, tone: CallTone, cx: &mut Context<Self>) {
         if !self.demo_mode {
-            sound_cache::play(tone.file_name(), cx);
+            play_tone(tone, cx);
         }
     }
 
@@ -1380,7 +1381,15 @@ impl NotificationCenter {
         let environment = self.environment(&self.app, "", cx);
         let native_call = self.calls.read(cx).call.is_some();
         if let Some(ringtone) = ringtone_for(&self.settings, native_call, environment.busy()) {
-            self.ring_tone = Some(sound_cache::start(ringtone.file_name(), true, cx));
+            // A mod replaces the ringtone, not the beep for a second call (ADR 0044).
+            let replacement = app_base::mods::active()
+                .call_sounds
+                .remove(&CallSound::Ringtone)
+                .filter(|_| ringtone != Ringtone::Beep);
+            self.ring_tone = Some(match replacement {
+                Some(path) => sound_cache::start_file(path, true, cx),
+                None => sound_cache::start(ringtone.file_name(), true, cx),
+            });
         }
     }
 
@@ -2645,9 +2654,34 @@ fn tray_presence_from(state: &AppState, mention: bool) -> TrayPresence {
 
 fn sync_loop(handle: &mut Option<SoundHandle>, audible: bool, tone: CallTone, cx: &App) {
     match (audible, handle.is_some()) {
-        (true, false) => *handle = Some(sound_cache::start(tone.file_name(), true, cx)),
+        (true, false) => {
+            *handle = Some(match mod_tone(tone) {
+                Some(path) => sound_cache::start_file(path, true, cx),
+                None => sound_cache::start(tone.file_name(), true, cx),
+            })
+        }
         (false, true) => *handle = None,
         _ => {}
+    }
+}
+
+/// The file an enabled mod plays in place of `tone`.
+fn mod_tone(tone: CallTone) -> Option<std::path::PathBuf> {
+    let kind = match tone {
+        CallTone::OutgoingRinging => CallSound::Ringback,
+        CallTone::Reconnecting => CallSound::Reconnecting,
+        CallTone::MeetingJoined => CallSound::MeetingJoined,
+        CallTone::CallEnded => CallSound::CallEnded,
+        CallTone::MeetingLeft => CallSound::MeetingLeft,
+        CallTone::MeetingReminder => CallSound::MeetingReminder,
+    };
+    app_base::mods::active().call_sounds.remove(&kind)
+}
+
+fn play_tone(tone: CallTone, cx: &App) {
+    match mod_tone(tone) {
+        Some(path) => crate::mods::play_sound(path, cx),
+        None => sound_cache::play(tone.file_name(), cx),
     }
 }
 

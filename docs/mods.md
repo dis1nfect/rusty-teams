@@ -27,7 +27,7 @@ A mod folder holds a `mod.json` and the files it names. Every part is optional.
     "dark": { "accent": "#1e90ff", "background": "#08111f" },
     "light": { "accent": "#0a66c2" }
   },
-  "sounds": { "notification": "ping.mp3", "urgent": "alarm.mp3" },
+  "sounds": { "notification": "ping.mp3", "urgent": "alarm.mp3", "ringtone": "ring.mp3" },
   "chat_background": { "image": "waves.jpg", "opacity": 0.25 }
 }
 ```
@@ -36,7 +36,7 @@ A mod folder holds a `mod.json` and the files it names. Every part is optional.
 |---|---|
 | `theme.base` | A built-in color scheme to start from (its id). Without it, the scheme you picked. |
 | `theme.dark`, `theme.light` | `#rrggbb` colors. The names are the fields of `Palette` in `crates/app-base/src/theme/schemes.rs`, such as `background`, `surface`, `accent`, `text_strong`, `bubble_own`, `bubble_other`. Unknown names are ignored. High contrast is never changed. |
-| `sounds` | MP3 files of at most 5 MB inside the mod folder. They replace the message and urgent-message sounds. |
+| `sounds` | MP3 files of at most 5 MB inside the mod folder. `notification` and `urgent` replace the message sounds; `ringtone` (incoming call, looped), `ringback` (the other side rings, looped), `reconnecting` (looped), `meeting_joined`, `call_ended`, `meeting_left` and `meeting_reminder` replace the call and meeting sounds. The beep for a second incoming call stays. |
 | `chat_background` | A picture inside the mod folder, drawn behind the messages. `opacity` is 0 to 1, 0.25 by default. |
 
 File paths are relative to the mod folder; a path that leaves it is refused. Problems are shown

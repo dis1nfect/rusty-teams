@@ -93,6 +93,22 @@ impl Drop for SoundHandle {
     }
 }
 
+/// Like [`start`], for an MP3 file on disk, such as a mod's ringtone.
+pub fn start_file(path: std::path::PathBuf, looped: bool, cx: &App) -> SoundHandle {
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    cx.background_executor()
+        .spawn(async move {
+            if let Ok(bytes) = std::fs::read(&path)
+                && !flag.load(Ordering::SeqCst)
+            {
+                platform::play_mp3_until(bytes, looped, flag);
+            }
+        })
+        .detach();
+    SoundHandle { stop }
+}
+
 pub fn start(file_name: &'static str, looped: bool, cx: &App) -> SoundHandle {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();

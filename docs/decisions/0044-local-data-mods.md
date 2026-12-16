@@ -16,7 +16,7 @@ settings, and never own formats or properties on the server.
 ## Decision
 
 - A mod is a folder with `mod.json` in `mods/` of the app's data folder (docs/mods.md): a color
-  theme, the two notification sounds and a chat background. No code.
+  theme, the notification, call and meeting sounds and a chat background. No code.
 - Settings > Mods lists them with a switch each. The enabled list is an app setting
   (`mods.enabled`), shared by all accounts, never written to Teams.
 - A mod reads only files inside its own folder. The first enabled mod in folder name order wins
