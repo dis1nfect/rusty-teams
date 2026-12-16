@@ -44,6 +44,9 @@ const SIGN_IN_BADGE_SIZE: f32 = 14.;
 const SIGN_IN_BADGE_ICON_SIZE: f32 = 10.;
 const ORG_SIGN_IN_TAG: &str = "shell/title-bar/own-status/org-sign-in";
 pub(crate) const ACCOUNTS_TAG: &str = "shell/title-bar/accounts";
+const ORG_NAME_TAG: &str = "shell/title-bar/own-status/org-name";
+const ORG_NAME_INSET: f32 = 8.;
+const ORG_NAME_MAX_WIDTH: f32 = 180.;
 
 /// The warning sign Teams puts on an org that needs the user to sign in again, with its tooltip.
 fn sign_in_sign(id: &'static str) -> Stateful<Div> {
@@ -112,31 +115,72 @@ pub fn own_status_button(app: &Entity<AppState>, state: &AppState) -> Option<Any
     .debug_selector(|| OWN_AVATAR_DISC.into());
     let toggle = app.clone();
     let org_sign_in = state.any_org_needs_sign_in();
+    // Teams names the org the window shows beside the picture.
+    let org_name = state
+        .org()
+        .map(|org| org.name.clone())
+        .filter(|name| !name.is_empty());
+    let named = org_name.is_some();
+    let button = Button::new("title-own-status")
+        .tooltip(version_tooltip())
+        .ghost()
+        .p_0();
+    let button = if named {
+        button
+            .h(px(OWN_STATUS_BUTTON_SIZE))
+            .pl(px(ORG_NAME_INSET))
+            .rounded(px(OWN_STATUS_BUTTON_SIZE / 2.))
+    } else {
+        button.size(px(OWN_STATUS_BUTTON_SIZE)).rounded_full()
+    };
     Some(
         div()
             .debug_selector(|| "shell/title-bar/own-status".into())
             .flex_none()
             .child(
-                Button::new("title-own-status")
-                    .tooltip(version_tooltip())
-                    .ghost()
-                    .p_0()
-                    .size(px(OWN_STATUS_BUTTON_SIZE))
-                    .rounded_full()
+                button
                     .child(
-                        div()
-                            .relative()
-                            .debug_selector(|| "shell/title-bar/own-status/avatar".into())
-                            .p(px(PRESENCE_OVERHANG))
-                            .child(avatar)
-                            // Teams shows the sign by the org name next to the picture; this title
-                            // bar has no org name, so it sits on the picture's corner like the
-                            // presence dot and the title bar keeps its layout.
-                            .when(org_sign_in, |avatar| {
-                                avatar.child(
-                                    sign_in_badge().debug_selector(|| ORG_SIGN_IN_TAG.into()),
-                                )
-                            }),
+                        h_flex()
+                            .gap(px(6.))
+                            .items_center()
+                            .children(org_name.map(|name| {
+                                h_flex()
+                                    .debug_selector(|| ORG_NAME_TAG.into())
+                                    .gap(px(4.))
+                                    .items_center()
+                                    .max_w(px(ORG_NAME_MAX_WIDTH))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme::text())
+                                            .child(name),
+                                    )
+                                    // Teams puts the sign right after the org name.
+                                    .when(org_sign_in, |row| {
+                                        row.child(
+                                            sign_in_sign("title-org-sign-in")
+                                                .debug_selector(|| ORG_SIGN_IN_TAG.into()),
+                                        )
+                                    })
+                            }))
+                            .child(
+                                div()
+                                    .relative()
+                                    .debug_selector(|| "shell/title-bar/own-status/avatar".into())
+                                    .p(px(PRESENCE_OVERHANG))
+                                    .child(avatar)
+                                    // Without an org name the sign sits on the picture's corner,
+                                    // like the presence dot.
+                                    .when(org_sign_in && !named, |avatar| {
+                                        avatar.child(
+                                            sign_in_badge()
+                                                .debug_selector(|| ORG_SIGN_IN_TAG.into()),
+                                        )
+                                    }),
+                            ),
                     )
                     .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, window, cx| {
                         status_menu(popup, window, cx, &context)
