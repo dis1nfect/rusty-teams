@@ -203,7 +203,12 @@ fn load_registry(setup: &AccountsSetup) -> Accounts {
         if single_instance::is_running(&account.scoped(crate::SINGLE_INSTANCE_NAME)) {
             return true;
         }
-        crate::sign_out::finish_pending(&account) == Some("sign_out.incomplete")
+        let pending = crate::sign_out::finish_pending(&account) == Some("sign_out.incomplete");
+        // Its folder goes too once nothing is left in it, so slot names do not keep climbing.
+        if !pending && let Some(folder) = account.data_local_dir() {
+            let _ = std::fs::remove_dir(folder);
+        }
+        pending
     });
     if registry != before
         && let Err(error) = registry.save(&path)
@@ -299,11 +304,6 @@ impl LoadedAccounts {
                 }
             })
             .collect()
-    }
-
-    /// Whether another account counts unread chats, for the badge on the title-bar picture.
-    pub fn others_unread(&self, cx: &App) -> bool {
-        self.others(cx).iter().any(|account| account.unread > 0)
     }
 
     /// "Add another account" is offered unless a `--database` or `--endpoint` start pins the

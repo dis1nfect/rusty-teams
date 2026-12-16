@@ -24,7 +24,7 @@ Options were: an account menu that starts or focuses the `--account` instances, 
 - App settings (appearance, language, devices, notifications, ...) live in the process account's cache, which every added account reads (`Store::take_app_settings_from`), as guest orgs do (ADR 0041). Data of the account stays in its own cache.
 - One call at a time across every org of every account. Rings and meeting reminders come from every account's home org; one account's are on screen at a time (a ring first), and the next account's show when those end.
 - "Sign out" in the menu of an added account removes it from the list and, after the restart, its files, as ADR 0029 does for the first account. Signing out of the first account works as before and keeps the added accounts.
-- The process account claims each added account's single-instance name, so `teams --account account-2` reaches this process. A slot another process already runs is not opened here.
+- The process claims each added account's single-instance name, so a later `teams --account account-2` start does not open that account a second time; it raises this window, and a command it carries (`--join`, ...) runs in the account the window shows. A slot another process already runs is not opened here.
 - MCP agents, the macOS menu and the inline video player stay with the process account.
 
 ## Consequences
@@ -35,4 +35,4 @@ Options were: an account menu that starts or focuses the `--account` instances, 
 - Two accounts ringing at once show one after the other, not side by side.
 - Logs, crash reports and the support bundle are the process's, so they cover every loaded account; ADR 0030's promise that one account's bundle never holds another's holds only for `--account` instances.
 - The per-account notification toggle of Teams is not built; every account notifies.
-- Not run against real accounts, and not built on the machine it was written on (see the PR).
+- Not yet run against real accounts. Written on a machine whose security policy blocks compiled build scripts, so its first build has to happen elsewhere, such as CI.
