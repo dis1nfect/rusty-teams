@@ -109,6 +109,11 @@ fn custom_session(arguments: impl IntoIterator<Item = String>) -> bool {
 /// Hangs up a running call and waits for it to end, then restarts into the sign-out of
 /// `target`'s account.
 fn start(target: Entity<AppState>, state: Entity<AppState>, cx: &mut App) {
+    // Hanging up releases restarts that wait for the call; the sign-out restarts the app
+    // itself, so none of them may start a replacement of its own first.
+    for waiting in crate::loaded_accounts::all_states(cx) {
+        waiting.update(cx, |state, _| state.drop_pending_relaunch());
+    }
     if !state.read(cx).in_call() {
         restart(&target, cx);
         return;
@@ -133,8 +138,13 @@ fn start(target: Entity<AppState>, state: Entity<AppState>, cx: &mut App) {
 
 fn restart(state: &Entity<AppState>, cx: &mut App) {
     let account = state.read(cx).account.clone();
+    // A replacement another path started reads the marker too: it only needs the marker.
+    let replacement_runs = crate::app_state::replacement_started(cx);
     let leave_marker_and_restart = move || {
         commit_marker(&account, || {
+            if replacement_runs {
+                return Ok(());
+            }
             std::process::Command::new(std::env::current_exe()?)
                 .args(app_base::start_flags::current_restart_arguments())
                 .env(
@@ -159,7 +169,10 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
         _ => leave_marker_and_restart(),
     };
     match result {
-        Ok(()) => cx.quit(),
+        Ok(()) => {
+            crate::app_state::note_replacement_started(cx);
+            cx.quit()
+        }
         Err(error) => {
             app_base::diagnostics::record(format!("sign-out: restart failed: {error}"));
             let text = tr("notice.generic_detail").replace("%{detail}", &error.to_string());
@@ -168,8 +181,10 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
     }
 }
 
-/// The replacement waits for this process to exit before reading the marker. Do not
-/// publish it if spawning fails, even if subsequent writes to the folder would fail.
+/// Publishes the marker, then starts the replacement, which waits for this process to exit
+/// before it reads the marker. The marker comes first: a replacement must never run while this
+/// process reports a failed sign-out and stays open. When the start fails, the marker goes again,
+/// so no later start signs out unasked.
 fn commit_marker(
     account: &Account,
     restart: impl FnOnce() -> std::io::Result<()>,
@@ -187,8 +202,16 @@ fn stage_marker(
         .ok_or_else(|| std::io::Error::other("no marker folder"))?;
     std::fs::create_dir_all(parent)?;
     let staged = tempfile::NamedTempFile::new_in(parent)?;
-    restart()?;
+    staged.as_file().sync_all()?;
     staged.persist(marker)?;
+    if let Err(error) = restart() {
+        if let Err(remove) = std::fs::remove_file(marker) {
+            app_base::diagnostics::record(format!(
+                "sign-out: marker left after a failed restart: {remove}"
+            ));
+        }
+        return Err(error);
+    }
     Ok(())
 }
 
@@ -227,9 +250,13 @@ fn finish_marker(
     let previous = match std::fs::read_to_string(marker) {
         Ok(text) => attempts(&text),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-        Err(_) => return Some("sign_out.incomplete"),
+        // An unreadable marker gets one last attempt, so it cannot retry forever.
+        Err(_) => MAX_ATTEMPTS - 1,
     };
     if previous >= MAX_ATTEMPTS {
+        // An earlier start gave up but could not remove the marker: take it away now, or every
+        // start would say so again.
+        let _ = std::fs::remove_file(marker);
         return Some("sign_out.given_up");
     }
     // Reserve the attempt before touching the session. A crash or failed registry save
@@ -522,6 +549,21 @@ mod tests {
             super::finish_marker(&marker, |_| panic!("retried")),
             Some("sign_out.given_up")
         );
+        // Giving up takes the marker away, so the next start does not say it again.
+        assert!(!marker.exists());
+        assert_eq!(super::finish_marker(&marker, |_| panic!("retried")), None);
+    }
+
+    #[test]
+    fn the_marker_is_published_before_the_replacement_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(super::MARKER_FILE);
+        super::stage_marker(&marker, || {
+            assert!(marker.exists(), "a replacement must find the marker");
+            Ok(())
+        })
+        .unwrap();
+        assert!(marker.exists());
     }
 
     #[test]
