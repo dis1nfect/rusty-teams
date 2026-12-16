@@ -13,7 +13,7 @@ use super::help::HelpView;
 use super::mcp::McpView;
 use super::nav::{NavLayout, NavSearch, first_match, label, matches, render_nav};
 use super::rows::ROW_INSET;
-use super::{about, appearance, calendar, calls, chats, general, notifications};
+use super::{about, appearance, calendar, calls, chats, general, mods, notifications};
 use crate::agents::AgentsSettings;
 use crate::app_state::AppState;
 use crate::i18n::tr;
@@ -252,6 +252,7 @@ impl SettingsDialog {
                 .help
                 .clone()
                 .map_or_else(|| div().into_any_element(), |view| view.into_any_element()),
+            SettingsSection::Mods => mods::render(&self.app, cx).into_any_element(),
             SettingsSection::About => about::render().into_any_element(),
         }
     }

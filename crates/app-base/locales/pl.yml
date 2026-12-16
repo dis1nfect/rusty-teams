@@ -38,6 +38,16 @@ notice:
   personal_delete_unavailable: "Jeszcze niedostępne w osobistym Teams Free: wiadomość nie została usunięta"
   personal_reply_unavailable: "Jeszcze niedostępne w osobistym Teams Free: można wysyłać tylko zwykłe wiadomości czatu"
 settings:
+  mods:
+    intro: "Mody zmieniają kolory, dźwięki powiadomień i tło czatu tylko na tym komputerze. Nikt inny ich nie widzi."
+    open_folder: "Otwórz folder modów"
+    reload: "Wczytaj ponownie"
+    installed: "Zainstalowane mody"
+    empty: "Nie ma jeszcze modów. Otwórz folder modów, wstaw do niego folder moda i wybierz Wczytaj ponownie."
+    theme: "Motyw"
+    sounds: "Dźwięki"
+    chat_background: "Tło czatu"
+    no_changes: "Niczego nie zmienia"
   search:
     no_results: Nie znaleziono ustawień
   nav:
@@ -51,6 +61,7 @@ settings:
     devices: Urządzenia
     agents: Agenci
     mcp: MCP
+    mods: "Mods"
     help: Pomoc
     about: Informacje
   devices:

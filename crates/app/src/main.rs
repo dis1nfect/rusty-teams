@@ -28,6 +28,7 @@ mod loaded_orgs;
 mod mac_terminate;
 mod main_window;
 mod mermaid;
+mod mods;
 pub mod notify;
 mod quit;
 mod reopen_view;
@@ -362,6 +363,7 @@ fn main() {
             .detach();
             theme::load_fonts(cx);
             active_appearance::install(&store, cx);
+            mods::install(&store, cx);
             #[cfg(target_os = "linux")]
             if !mode.demo {
                 active_appearance::show_app_icon_on_desktop(cx);

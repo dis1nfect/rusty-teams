@@ -14,6 +14,8 @@ pub enum SettingsSection {
     Devices,
     Agents,
     Mcp,
+    /// Local mods: themes, sounds and chat backgrounds from the mods folder (ADR 0044).
+    Mods,
     Help,
     About,
 }

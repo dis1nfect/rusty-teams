@@ -34,6 +34,16 @@ notice:
   refused_org_no_sign_in: "%{name} pide un inicio de sesión que Rusty Teams aún no puede mostrar aquí, así que tu organización principal está abierta"
   refused_org: "El inicio de sesión en %{name} no ha terminado, así que tu organización principal está abierta. Cambia otra vez a %{name} para reintentarlo."
 settings:
+  mods:
+    intro: "Los mods cambian los colores, los sonidos de notificación y el fondo del chat solo en este equipo. Nadie más los ve."
+    open_folder: "Abrir carpeta de mods"
+    reload: "Recargar"
+    installed: "Mods instalados"
+    empty: "Todavía no hay mods. Abre la carpeta de mods, copia dentro la carpeta de un mod y pulsa Recargar."
+    theme: "Tema"
+    sounds: "Sonidos"
+    chat_background: "Fondo del chat"
+    no_changes: "No cambia nada"
   search:
     no_results: No se han encontrado ajustes
   nav:
@@ -47,6 +57,7 @@ settings:
     devices: Dispositivos
     agents: Agentes
     mcp: MCP
+    mods: "Mods"
     help: Ayuda
     about: Acerca de
   help:

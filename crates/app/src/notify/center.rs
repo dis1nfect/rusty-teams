@@ -522,11 +522,19 @@ impl NotificationCenter {
     }
 
     fn play_notification_sound(&self, cx: &App) {
+        if let Some(path) = app_base::mods::active().notification_sound {
+            crate::mods::play_sound(path, cx);
+            return;
+        }
         let file_name = self.settings.sounds.notification_sound_type.file_name();
         sound_cache::play_or(file_name, platform::play_sound, cx);
     }
 
     fn play_urgent_sound(&self, cx: &App) {
+        if let Some(path) = app_base::mods::active().urgent_sound {
+            crate::mods::play_sound(path, cx);
+            return;
+        }
         let file_name = self.settings.sounds.urgent_sound_type.file_name();
         sound_cache::play_or(file_name, platform::play_sound, cx);
     }

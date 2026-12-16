@@ -38,6 +38,16 @@ notice:
   personal_delete_unavailable: "Ainda não disponível no Teams Free pessoal: mensagem não excluída"
   personal_reply_unavailable: "Ainda não disponível no Teams Free pessoal: apenas mensagens simples de chat podem ser enviadas"
 settings:
+  mods:
+    intro: "Os mods mudam as cores, os sons de notificação e o plano de fundo do chat somente neste computador. Ninguém mais os vê."
+    open_folder: "Abrir pasta de mods"
+    reload: "Recarregar"
+    installed: "Mods instalados"
+    empty: "Ainda não há mods. Abra a pasta de mods, coloque nela a pasta de um mod e escolha Recarregar."
+    theme: "Tema"
+    sounds: "Sons"
+    chat_background: "Plano de fundo do chat"
+    no_changes: "Não muda nada"
   search:
     no_results: Nenhuma configuração encontrada
   nav:
@@ -51,6 +61,7 @@ settings:
     devices: Dispositivos
     agents: Agentes
     mcp: MCP
+    mods: "Mods"
     help: Ajuda
     about: Sobre
   devices:
