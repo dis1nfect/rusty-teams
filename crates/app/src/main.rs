@@ -178,6 +178,9 @@ fn main_window_options(store: &Store, cx: &App) -> WindowOptions {
         cx,
     );
     options.window_min_size = Some(min_size);
+    if app_base::mods::glass().is_some() {
+        options.window_background = WindowBackgroundAppearance::Blurred;
+    }
     options.app_id = Some(
         ::store::account::process()
             .scoped(LINUX_APP_ID)

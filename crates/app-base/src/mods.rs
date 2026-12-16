@@ -15,6 +15,7 @@ pub const MANIFEST_FILE: &str = "mod.json";
 pub const ENABLED_KEY: &str = "mods.enabled";
 const DEFAULT_BACKGROUND_OPACITY: f32 = 0.25;
 const MAX_SOUND_BYTES: u64 = 5 * 1024 * 1024;
+const DEFAULT_GLASS_OPACITY: f32 = 0.8;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -26,6 +27,13 @@ struct Manifest {
     theme: Option<ThemeManifest>,
     sounds: Option<SoundsManifest>,
     chat_background: Option<BackgroundManifest>,
+    glass: Option<GlassManifest>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GlassManifest {
+    opacity: Option<f32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -37,6 +45,9 @@ struct ThemeManifest {
     dark: BTreeMap<String, String>,
     #[serde(default)]
     light: BTreeMap<String, String>,
+    /// An accent color per account: the key is an email address or its ending, "@school.ch".
+    #[serde(default)]
+    account_accents: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -51,6 +62,8 @@ struct SoundsManifest {
     call_ended: Option<String>,
     meeting_left: Option<String>,
     meeting_reminder: Option<String>,
+    /// 0 to 1, for every sound of this mod.
+    volume: Option<f32>,
 }
 
 /// The sounds of calls and meetings a mod can replace.
@@ -72,6 +85,7 @@ pub enum CallSound {
 struct BackgroundManifest {
     image: String,
     opacity: Option<f32>,
+    dim: Option<f32>,
 }
 
 /// The colors a mod theme sets, per shade, as 0xRRGGBB.
@@ -80,6 +94,14 @@ pub struct ModTheme {
     pub base: Option<String>,
     pub dark: Vec<(String, u32)>,
     pub light: Vec<(String, u32)>,
+    pub account_accents: Vec<(String, u32)>,
+}
+
+/// A sound file of a mod with the volume it plays at.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModSound {
+    pub path: PathBuf,
+    pub volume: f32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +109,8 @@ pub struct ChatBackground {
     pub image: PathBuf,
     /// 0 to 1: how much of the picture shows through the chat's own background.
     pub opacity: f32,
+    /// 0 to 1: how much a black layer darkens the picture.
+    pub dim: f32,
 }
 
 /// One mod as the mods folder holds it. `problems` lists what could not be used; the rest of
@@ -101,10 +125,12 @@ pub struct Mod {
     pub author: Option<String>,
     pub description: Option<String>,
     pub theme: Option<ModTheme>,
-    pub notification_sound: Option<PathBuf>,
-    pub urgent_sound: Option<PathBuf>,
-    pub call_sounds: BTreeMap<CallSound, PathBuf>,
+    pub notification_sound: Option<ModSound>,
+    pub urgent_sound: Option<ModSound>,
+    pub call_sounds: BTreeMap<CallSound, ModSound>,
     pub chat_background: Option<ChatBackground>,
+    /// How opaque the frosted-glass window is; `None` leaves the window solid.
+    pub glass: Option<f32>,
     pub problems: Vec<String>,
 }
 
@@ -116,6 +142,7 @@ impl Mod {
             || self.urgent_sound.is_some()
             || !self.call_sounds.is_empty()
             || self.chat_background.is_some()
+            || self.glass.is_some()
     }
 }
 
@@ -156,6 +183,7 @@ fn read_mod(id: &str, folder: &Path) -> Mod {
         urgent_sound: None,
         call_sounds: BTreeMap::new(),
         chat_background: None,
+        glass: None,
         problems: Vec::new(),
     };
     let manifest = match std::fs::read(folder.join(MANIFEST_FILE)) {
@@ -182,15 +210,24 @@ fn read_mod(id: &str, folder: &Path) -> Mod {
             base: theme.base,
             dark: colors(&theme.dark, "dark", &mut found.problems),
             light: colors(&theme.light, "light", &mut found.problems),
+            account_accents: colors(
+                &theme.account_accents,
+                "account_accents",
+                &mut found.problems,
+            )
+            .into_iter()
+            .map(|(account, color)| (account.to_lowercase(), color))
+            .collect(),
         });
     }
     if let Some(sounds) = manifest.sounds {
-        found.notification_sound = sounds
-            .notification
-            .and_then(|file| sound(folder, &file, &mut found.problems));
-        found.urgent_sound = sounds
-            .urgent
-            .and_then(|file| sound(folder, &file, &mut found.problems));
+        let volume = sounds.volume.unwrap_or(1.).clamp(0., 1.);
+        let mut read = |file: Option<String>| {
+            file.and_then(|file| sound(folder, &file, &mut found.problems))
+                .map(|path| ModSound { path, volume })
+        };
+        found.notification_sound = read(sounds.notification);
+        found.urgent_sound = read(sounds.urgent);
         for (kind, file) in [
             (CallSound::Ringtone, sounds.ringtone),
             (CallSound::Ringback, sounds.ringback),
@@ -200,11 +237,17 @@ fn read_mod(id: &str, folder: &Path) -> Mod {
             (CallSound::MeetingLeft, sounds.meeting_left),
             (CallSound::MeetingReminder, sounds.meeting_reminder),
         ] {
-            if let Some(path) = file.and_then(|file| sound(folder, &file, &mut found.problems)) {
-                found.call_sounds.insert(kind, path);
+            if let Some(sound) = read(file) {
+                found.call_sounds.insert(kind, sound);
             }
         }
     }
+    found.glass = manifest.glass.map(|glass| {
+        glass
+            .opacity
+            .unwrap_or(DEFAULT_GLASS_OPACITY)
+            .clamp(0.3, 1.)
+    });
     if let Some(background) = manifest.chat_background {
         match inside(folder, &background.image) {
             Some(image) if image.is_file() => {
@@ -214,6 +257,7 @@ fn read_mod(id: &str, folder: &Path) -> Mod {
                         .opacity
                         .unwrap_or(DEFAULT_BACKGROUND_OPACITY)
                         .clamp(0., 1.),
+                    dim: background.dim.unwrap_or(0.).clamp(0., 1.),
                 })
             }
             _ => found
@@ -283,10 +327,11 @@ fn inside(folder: &Path, relative: &str) -> Option<PathBuf> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Active {
     pub theme: Option<ModTheme>,
-    pub notification_sound: Option<PathBuf>,
-    pub urgent_sound: Option<PathBuf>,
-    pub call_sounds: BTreeMap<CallSound, PathBuf>,
+    pub notification_sound: Option<ModSound>,
+    pub urgent_sound: Option<ModSound>,
+    pub call_sounds: BTreeMap<CallSound, ModSound>,
     pub chat_background: Option<ChatBackground>,
+    pub glass: Option<f32>,
 }
 
 impl Active {
@@ -302,11 +347,14 @@ impl Active {
             if active.urgent_sound.is_none() {
                 active.urgent_sound = found.urgent_sound.clone();
             }
-            for (kind, path) in &found.call_sounds {
+            for (kind, sound) in &found.call_sounds {
                 active
                     .call_sounds
                     .entry(*kind)
-                    .or_insert_with(|| path.clone());
+                    .or_insert_with(|| sound.clone());
+            }
+            if active.glass.is_none() {
+                active.glass = found.glass;
             }
             if active.chat_background.is_none() {
                 active.chat_background = found.chat_background.clone();
@@ -317,11 +365,16 @@ impl Active {
 }
 
 static ACTIVE: RwLock<Option<Active>> = RwLock::new(None);
+/// The email of the account the window shows, for per-account accents.
+static SHOWN_ACCOUNT: RwLock<String> = RwLock::new(String::new());
 
 /// Applies `active`: sounds and the chat background are read from here, the theme is built
 /// into palettes the theme serves while the mod is on.
 pub fn set_active(active: Active) {
-    let palettes = active.theme.as_ref().map(theme_palettes);
+    let palettes = active
+        .theme
+        .as_ref()
+        .map(|theme| theme_palettes(theme, &shown_account()));
     crate::theme::set_mod_palettes(palettes);
     *ACTIVE.write().unwrap_or_else(|poison| poison.into_inner()) = Some(active);
 }
@@ -334,8 +387,84 @@ pub fn active() -> Active {
         .unwrap_or_default()
 }
 
-/// The dark and light palettes of `theme`: its base scheme with the colors it sets.
-pub fn theme_palettes(theme: &ModTheme) -> (crate::theme::Palette, crate::theme::Palette) {
+fn shown_account() -> String {
+    SHOWN_ACCOUNT
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
+/// The window shows the account `email` now. True when that changes the theme's colors, and
+/// the caller has to apply the theme again.
+pub fn follow_account(email: &str) -> bool {
+    if shown_account() == email {
+        return false;
+    }
+    let active = active();
+    let theme = active.theme.as_ref();
+    let before = theme.and_then(|theme| account_accent(theme, &shown_account()));
+    *SHOWN_ACCOUNT
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner()) = email.to_owned();
+    if theme.and_then(|theme| account_accent(theme, email)) == before {
+        return false;
+    }
+    set_active(active);
+    true
+}
+
+/// The accent for `email`: of the keys it ends with, the longest.
+pub fn account_accent(theme: &ModTheme, email: &str) -> Option<u32> {
+    let email = email.to_lowercase();
+    theme
+        .account_accents
+        .iter()
+        .filter(|(account, _)| !account.is_empty() && email.ends_with(account.as_str()))
+        .max_by_key(|(account, _)| account.len())
+        .map(|(_, color)| *color)
+}
+
+/// A color a mod theme sets that is no part of the palette, such as `rail_icon`, for the shade
+/// shown now. High contrast takes none.
+pub fn extra_color(name: &str) -> Option<gpui_kit::Hsla> {
+    let shade = crate::theme::shade();
+    let active = ACTIVE.read().unwrap_or_else(|poison| poison.into_inner());
+    let theme = active.as_ref()?.theme.as_ref()?;
+    let colors = match shade {
+        crate::theme::Shade::Dark => &theme.dark,
+        crate::theme::Shade::Light => &theme.light,
+        crate::theme::Shade::HighContrast => return None,
+    };
+    colors
+        .iter()
+        .find(|(known, _)| known == name)
+        .map(|(_, color)| crate::theme::color(*color))
+}
+
+/// How opaque the frosted-glass window is while a mod turns it on. Never in high contrast.
+pub fn glass() -> Option<f32> {
+    if crate::theme::shade() == crate::theme::Shade::HighContrast {
+        return None;
+    }
+    ACTIVE
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .as_ref()?
+        .glass
+}
+
+/// `color` as a panel of the glass window: it lies on the window's own translucent fill, so it
+/// is more see-through than that. Unchanged without glass.
+pub fn glass_panel(color: gpui_kit::Hsla) -> gpui_kit::Hsla {
+    glass().map_or(color, |opacity| color.opacity(opacity * 0.6))
+}
+
+/// The dark and light palettes of `theme` for the account `email`: its base scheme with the
+/// colors it sets, and the account's accent on top.
+pub fn theme_palettes(
+    theme: &ModTheme,
+    email: &str,
+) -> (crate::theme::Palette, crate::theme::Palette) {
     let base = theme
         .base
         .as_deref()
@@ -348,6 +477,13 @@ pub fn theme_palettes(theme: &ModTheme) -> (crate::theme::Palette, crate::theme:
     }
     for (name, color) in &theme.light {
         light.set_color(name, *color);
+    }
+    if let Some(accent) = account_accent(theme, email) {
+        for palette in [&mut dark, &mut light] {
+            for name in ["accent", "accent_strong", "accent_text"] {
+                palette.set_color(name, accent);
+            }
+        }
     }
     (dark, light)
 }
@@ -420,7 +556,7 @@ mod tests {
         assert_eq!(ocean.chat_background.as_ref().unwrap().opacity, 1.0);
 
         // The unknown color name is ignored when the palette is built.
-        let (dark, light) = theme_palettes(theme);
+        let (dark, light) = theme_palettes(theme, "");
         assert_eq!(dark.accent, 0x1e90ff);
         assert_ne!(light.accent, 0x1e90ff);
     }
@@ -443,7 +579,12 @@ mod tests {
         assert_eq!(only_second.theme.unwrap().dark[0].1, 0x222222);
         let both = Active::from_mods(&mods, &parse_enabled("b-second\n a-first \n\n"));
         assert_eq!(both.theme.unwrap().dark[0].1, 0x111111);
-        assert!(both.notification_sound.unwrap().ends_with("a-first/n.mp3"));
+        assert!(
+            both.notification_sound
+                .unwrap()
+                .path
+                .ends_with("a-first/n.mp3")
+        );
         assert_eq!(Active::from_mods(&mods, &[]), Active::default());
     }
 
@@ -489,13 +630,52 @@ mod tests {
                 .any(|problem| problem.contains("missing"))
         );
         let active = Active::from_mods(&mods, &parse_enabled("a\nb"));
-        assert!(active.call_sounds[&super::CallSound::Ringtone].ends_with("a/r.mp3"));
-        assert!(active.call_sounds[&super::CallSound::Ringback].ends_with("b/b.mp3"));
+        assert!(
+            active.call_sounds[&super::CallSound::Ringtone]
+                .path
+                .ends_with("a/r.mp3")
+        );
+        assert!(
+            active.call_sounds[&super::CallSound::Ringback]
+                .path
+                .ends_with("b/b.mp3")
+        );
         assert!(
             !active
                 .call_sounds
                 .contains_key(&super::CallSound::CallEnded)
         );
+    }
+
+    #[test]
+    fn volume_dim_glass_and_account_accents_are_read_and_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("glass");
+        write(
+            &folder,
+            MANIFEST_FILE,
+            br##"{
+                "theme": { "account_accents": { "@School.ch": "#ff0000", "me@school.ch": "#00ff00" } },
+                "sounds": { "notification": "n.mp3", "volume": 3 },
+                "chat_background": { "image": "b.png", "dim": -1 },
+                "glass": { "opacity": 0 }
+            }"##,
+        );
+        write(&folder, "n.mp3", b"ID3");
+        write(&folder, "b.png", b"png");
+        let found = &scan(root.path())[0];
+        assert_eq!(found.problems, Vec::<String>::new());
+        assert_eq!(found.notification_sound.as_ref().unwrap().volume, 1.);
+        assert_eq!(found.chat_background.as_ref().unwrap().dim, 0.);
+        assert_eq!(found.glass, Some(0.3));
+        let theme = found.theme.as_ref().unwrap();
+        assert_eq!(super::account_accent(theme, "ME@school.ch"), Some(0x00ff00));
+        assert_eq!(
+            super::account_accent(theme, "you@school.ch"),
+            Some(0xff0000)
+        );
+        assert_eq!(super::account_accent(theme, "me@other.ch"), None);
+        assert_eq!(theme_palettes(theme, "you@school.ch").0.accent, 0xff0000);
     }
 
     #[test]

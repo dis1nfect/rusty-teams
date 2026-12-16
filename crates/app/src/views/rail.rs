@@ -143,10 +143,11 @@ pub struct RailView {
 
 fn item_element(item: &RailItem, active: bool) -> Stateful<Div> {
     let tooltip = tooltip_text(item);
+    // A mod can color the rail icons apart from the rest (ADR 0044).
     let color = if active {
-        theme::accent_text()
+        app_base::mods::extra_color("rail_icon_active").unwrap_or_else(theme::accent_text)
     } else {
-        theme::text_muted()
+        app_base::mods::extra_color("rail_icon").unwrap_or_else(theme::text_muted)
     };
     div()
         .id(SharedString::from(format!("rail-{}", item.label)))

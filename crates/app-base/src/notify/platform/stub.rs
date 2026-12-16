@@ -98,7 +98,9 @@ pub fn stop_flash(_handle: NativeHandle) {}
 pub fn set_badge(_handle: NativeHandle, _badge: Option<&Badge>) {}
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub use super::linux_sound::{play_mp3, play_mp3_until, play_sound, set_sound_output};
+pub use super::linux_sound::{
+    play_mp3, play_mp3_until, play_mp3_until_at, play_sound, set_sound_output,
+};
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn play_sound() {}
@@ -111,6 +113,9 @@ pub fn play_mp3(_bytes: Vec<u8>) {}
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn play_mp3_until(_bytes: Vec<u8>, _looped: bool, _stop: Arc<AtomicBool>) {}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn play_mp3_until_at(_bytes: Vec<u8>, _looped: bool, _stop: Arc<AtomicBool>, _volume: f32) {}
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub struct Tray;

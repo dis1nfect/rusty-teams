@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use app_base::mods::{self, Active, Mod};
+use app_base::mods::{self, Active, Mod, ModSound};
 use gpui_kit::*;
 use store::Store;
 
@@ -89,11 +89,16 @@ pub fn open_folder(cx: &App) {
 }
 
 /// Plays `path`, a mod's MP3, beside the call and the other sounds.
-pub fn play_sound(path: PathBuf, cx: &App) {
+pub fn play_sound(sound: ModSound, cx: &App) {
     cx.background_executor()
         .spawn(async move {
-            match std::fs::read(&path) {
-                Ok(bytes) => app_base::notify::platform::play_mp3(bytes),
+            match std::fs::read(&sound.path) {
+                Ok(bytes) => app_base::notify::platform::play_mp3_until_at(
+                    bytes,
+                    false,
+                    Default::default(),
+                    sound.volume,
+                ),
                 Err(error) => {
                     app_base::diagnostics::record(format!("mods: sound not read: {error}"))
                 }
