@@ -113,6 +113,8 @@ mod tests {
             status_change: false,
             urgent: false,
             org: None,
+            scope: String::new(),
+            watched_owner: None,
             source: None,
         }
     }

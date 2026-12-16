@@ -107,6 +107,8 @@ impl AccountsSetup {
 struct LoadedAccount {
     orgs: Entity<LoadedOrgs>,
     _subscription: Subscription,
+    /// Unread chats of the account change what the rail and its panel show.
+    _observation: Subscription,
 }
 
 pub struct LoadedAccounts {
@@ -141,6 +143,16 @@ pub struct OtherAccount {
     pub unread: usize,
 }
 
+/// A tile at the bottom of the rail: another account (`org` empty) or another org of the
+/// account the window shows.
+#[derive(Clone)]
+pub struct OtherPlace {
+    pub owner: Entity<AppState>,
+    pub org: Option<app_base::orgs::Org>,
+    pub name: String,
+    pub unread: usize,
+}
+
 /// Holds the process account and opens every account added before, showing the one the window
 /// showed last time.
 pub fn install(
@@ -164,6 +176,7 @@ pub fn install(
             primary_store,
             registry,
             accounts: vec![LoadedAccount {
+                _observation: cx.observe(&primary_orgs, |_, _, cx| cx.notify()),
                 orgs: primary_orgs,
                 _subscription: subscription,
             }],
@@ -222,10 +235,9 @@ fn load_registry(setup: &AccountsSetup, mut notice: impl FnMut(&'static str)) ->
             }
             Ok(true) => {}
         }
-        let instance = account.scoped(crate::SINGLE_INSTANCE_NAME);
-        if single_instance::is_running(&instance)
-            || single_instance::claim(&instance, false, "") != single_instance::Claim::Primary
-        {
+        // Another process runs this slot and holds its files: try again next time. Not a claim:
+        // that would hold the slot's name until quit and keep a later standalone start of it out.
+        if single_instance::is_running(&account.scoped(crate::SINGLE_INSTANCE_NAME)) {
             return true;
         }
         if let Some(key) = crate::sign_out::finish_pending(&account) {
@@ -299,6 +311,85 @@ impl LoadedAccounts {
             .iter()
             .map(|account| account.orgs.read(cx).home().clone())
             .collect()
+    }
+
+    /// The chats and channels of every org of every account the window does not show, and the
+    /// new chats of orgs nobody opened yet, for the rail's panel (ADR 0043). Unfiltered.
+    pub fn other_activity(
+        &self,
+        cx: &App,
+    ) -> Vec<crate::views::other_activity::Entry<Entity<AppState>>> {
+        use crate::views::other_activity::{entries_of, watched_entries};
+        let shown = self.shown_state(cx);
+        let new_messages = app_base::ui_locale::tr("other_activity.new_messages");
+        let mut entries = Vec::new();
+        for account in &self.accounts {
+            let orgs = account.orgs.read(cx);
+            let home = orgs.home().clone();
+            let states = orgs.states();
+            let (account_name, _) = account_label(&home, cx);
+            let mut loaded = std::collections::HashSet::new();
+            for state in &states {
+                let read = state.read(cx);
+                if let Some(org) = read.org() {
+                    loaded.insert(org.id.clone());
+                }
+                if *state == shown {
+                    continue;
+                }
+                let place = read
+                    .org()
+                    .map(|org| org.name.clone())
+                    .unwrap_or_else(|| account_name.clone());
+                entries.extend(entries_of(state, &place, &read.sidebar));
+            }
+            let home_state = home.read(cx);
+            for (org_id, chats) in &home_state.org_unread {
+                if loaded.contains(org_id) {
+                    continue;
+                }
+                if let Some(org) = home_state.orgs.list.iter().find(|org| &org.id == org_id) {
+                    entries.extend(watched_entries(&home, org, chats, &new_messages));
+                }
+            }
+        }
+        entries
+    }
+
+    /// The tiles at the bottom of the rail: every other account, and every other org of the
+    /// account the window shows, each with its unread chats.
+    pub fn other_places(&self, cx: &App) -> Vec<OtherPlace> {
+        let shown_home = self.accounts[self.shown].orgs.read(cx).home().clone();
+        let shown_state = self.shown_state(cx);
+        let home = shown_home.read(cx);
+        let mut places: Vec<OtherPlace> = home
+            .switchable_orgs()
+            .iter()
+            .filter(|org| {
+                Some(org.id.as_str()) != shown_state.read(cx).org().map(|own| own.id.as_str())
+            })
+            .map(|org| OtherPlace {
+                owner: shown_home.clone(),
+                org: Some(org.clone()),
+                name: org.name.clone(),
+                unread: home.org_unread_count(org),
+            })
+            .collect();
+        places.extend(self.others(cx).into_iter().map(|other| {
+            let name = other
+                .home
+                .read(cx)
+                .org()
+                .map(|org| org.name.clone())
+                .unwrap_or_else(|| other.label.clone());
+            OtherPlace {
+                owner: other.home,
+                org: None,
+                name,
+                unread: other.unread,
+            }
+        }));
+        places
     }
 
     /// Whether `state` belongs to the account the process was started for.
@@ -423,6 +514,7 @@ impl LoadedAccounts {
             }
             self.registry.remove(name, true);
         }
+        state.update(cx, |state, _| state.cancel_email_restart());
         if self.shown == index {
             self.show_index(0, None, cx);
         }
@@ -455,8 +547,7 @@ impl LoadedAccounts {
         )
     }
 
-    /// Signs the added account `name` out: off the list, then `restart`. A failure keeps it on
-    /// the list, on disk too, so it can be signed out again.
+    /// Stage the registry change and publish it once the restart commits the marker.
     pub fn sign_out_added(
         &mut self,
         name: &str,
@@ -512,7 +603,18 @@ impl LoadedAccounts {
         #[cfg(not(windows))]
         session.start(&arguments, &self.setup.user_input);
         self.setup.exit.add(&session);
-        let (store, mode, guests) = (session.store.clone(), session.mode, session.guests());
+        let (store, mut mode, mut guests) = (session.store.clone(), session.mode, session.guests());
+        // The demo's pictures come from the network only when the first account loads them too;
+        // tests never do, and a download finishing on another thread breaks their determinism.
+        let demo_downloads = self.accounts[0]
+            .orgs
+            .read(cx)
+            .home()
+            .read(cx)
+            .mode
+            .demo_downloads;
+        mode.demo_downloads = demo_downloads;
+        guests.mode.demo_downloads = demo_downloads;
         let mut events = None;
         let state = cx.new(|_| {
             let mut state = AppState::new(store, mode);
@@ -537,6 +639,7 @@ impl LoadedAccounts {
         let orgs = loaded_orgs::install(state, guests, false, cx);
         let subscription = cx.subscribe(&orgs, Self::on_orgs_event);
         self.accounts.push(LoadedAccount {
+            _observation: cx.observe(&orgs, |_, _, cx| cx.notify()),
             orgs,
             _subscription: subscription,
         });
@@ -750,10 +853,24 @@ mod tests {
                     .org_unread
                     .entry(GUEST_ORG.to_owned())
                     .or_default()
-                    .insert("19:guest-chat@thread.v2".to_owned());
+                    .insert("19:demo-host-fab1@thread.v2".to_owned());
             })
         });
         assert_eq!(others_unread(&accounts, cx), 1);
+        cx.update(|cx| {
+            let loaded = accounts.read(cx);
+            // The rail: one tile for the first account, with its unread chat.
+            let places = loaded.other_places(cx);
+            assert_eq!(places.len(), 1);
+            assert_eq!(places[0].owner, primary);
+            assert!(places[0].org.is_none() && places[0].unread == 1);
+            // Its panel: the new chat of the guest org nobody opened, opened through the home org.
+            let activity = loaded.other_activity(cx);
+            assert_eq!(activity.len(), 1);
+            assert_eq!(activity[0].owner, primary);
+            assert_eq!(activity[0].org.as_ref(), Some(&guest));
+            assert_eq!(activity[0].place, "Fabrikam");
+        });
         cx.update(|cx| primary.update(cx, |state, cx| state.switch_org(&guest, None, cx)));
         cx.run_until_parked();
         cx.update(|cx| {
@@ -769,9 +886,16 @@ mod tests {
                 .find(|state| state.read(cx).org().map(|org| org.id.as_str()) == Some(GUEST_ORG))
                 .expect("the guest org is loaded")
                 .clone();
+            // Demo opens the project chat. Mark the same watched direct chat unread.
+            guest_state.update(cx, |state, _| {
+                for chat in &mut state.sidebar.chats {
+                    chat.unread = chat.id == "19:demo-host-fab1@thread.v2";
+                }
+            });
             crate::notify::unread_conversation_ids(&guest_state.read(cx).sidebar).len()
         });
-        assert_eq!(others_unread(&accounts, cx), opened);
+        assert_eq!(opened, 1);
+        assert_eq!(others_unread(&accounts, cx), 1);
 
         cx.update(|cx| {
             accounts.update(cx, |accounts, cx| accounts.show_account_of(&primary, cx));
@@ -818,17 +942,25 @@ mod tests {
         });
         let accounts = cx.update(|cx| install(primary.clone(), guests(), setup(), cx));
         cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    crate::loaded_orgs::MainRoot::new(
-                        None,
-                        crate::views::shell::Startup::default(),
-                        window,
-                        cx,
-                    )
-                })
-            })
-            .expect("open the main window");
+            crate::main_window::install(
+                |cx| {
+                    let (handle, _) =
+                        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                            cx.new(|cx| {
+                                crate::loaded_orgs::MainRoot::new(
+                                    None,
+                                    crate::views::shell::Startup::default(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                        })
+                        .expect("open the main window");
+                    Some(handle.into())
+                },
+                cx,
+            )
+            .unwrap();
         });
         cx.run_until_parked();
         let center = cx.update(|cx| crate::views::shell::notification_center(cx).expect("center"));
@@ -855,26 +987,64 @@ mod tests {
         let shown = cx.update(|cx| accounts.read(cx).shown_state(cx));
         assert_ne!(shown, added);
 
-        // An urgent message for the account behind the window, while the shown one has the
-        // same chat open.
         let sent_at = chrono::Utc::now();
+        const REPLY_CHAT: &str = "19:reply@thread.v2";
+        const READ_CHAT: &str = "19:read@thread.v2";
         cx.update(|cx| {
-            center.update(cx, |center, cx| {
-                center.receive_urgent_for_test(&added, SHARED_CHAT, sent_at, cx)
-            });
+            for app in [&shown, &added] {
+                app.update(cx, |state, cx| {
+                    let chats = [SHARED_CHAT, REPLY_CHAT, READ_CHAT].map(|id| store::ChatRecord {
+                        id: id.to_owned(),
+                        kind: "group".into(),
+                        title: "Shared chat".into(),
+                        last_message_at: Some(sent_at),
+                        unread: true,
+                        ..Default::default()
+                    });
+                    state.store.upsert_chats(&chats).unwrap();
+                    state.reload_sidebar(cx);
+                });
+            }
+            // Two accounts can have opposite presence while the same window is shown.
+            for dnd in [&shown, &added] {
+                for app in [&shown, &added] {
+                    app.update(cx, |state, _| {
+                        use crate::data::PresenceKind;
+                        let me = state.directory.me.as_ref().unwrap().user_id.clone();
+                        state.directory.set_presence(
+                            &me,
+                            if app == dnd {
+                                PresenceKind::DoNotDisturb
+                            } else {
+                                PresenceKind::Available
+                            },
+                        );
+                    });
+                    center.update(cx, |center, cx| {
+                        assert_eq!(center.source_dnd(app, cx), app == dnd)
+                    });
+                }
+            }
             shown.update(cx, |state, cx| {
-                state.select(Selection::Chat(SHARED_CHAT.to_owned()), cx)
+                state.select(Selection::Chat(SHARED_CHAT.into()), cx)
             });
         });
         cx.run_until_parked();
+        let original = cx.update(|cx| {
+            center.update(cx, |center, cx| {
+                center.receive_urgent_for_test(&added, SHARED_CHAT, sent_at, cx);
+                let toasts = center.toasts_of(SHARED_CHAT);
+                assert_eq!(toasts.len(), 1);
+                assert_eq!(toasts[0].1.as_ref(), Some(&added));
+                assert!(center.has_mention(&added, SHARED_CHAT, cx));
+                toasts[0].0
+            })
+        });
+        cx.update(|cx| shown.update(cx, |_, cx| cx.emit(crate::app_state::AppEvent::Selection)));
+        cx.run_until_parked();
         cx.update(|cx| {
-            let toasts = center.read(cx).toasts_of(SHARED_CHAT);
-            assert_eq!(
-                toasts.len(),
-                1,
-                "opening the chat elsewhere keeps the toast"
-            );
-            assert_eq!(toasts[0].1.as_ref(), Some(&added));
+            assert!(center.read(cx).has_mention(&added, SHARED_CHAT, cx));
+            assert_eq!(center.read(cx).toasts_of(SHARED_CHAT)[0].0, original);
         });
 
         // Two minutes later the repeat, its reply and its mark-as-read stay with that account.
@@ -886,13 +1056,62 @@ mod tests {
             let toasts = center.toasts_of(SHARED_CHAT);
             assert_eq!(toasts.len(), 1);
             assert_eq!(toasts[0].1.as_ref(), Some(&added));
+            assert_ne!(toasts[0].0, original);
             assert_eq!(center.target_of(toasts[0].0), added);
             toasts[0].0
         });
 
-        // Its click shows that account.
-        cx.update(|cx| center.update(cx, |center, cx| center.activate(repeat, cx)));
+        // Close the window into the tray. The replacement root must receive the chat.
+        let window = cx.update(|cx| {
+            let window = crate::main_window::current(cx).unwrap();
+            crate::main_window::hide(cx);
+            window
+        });
         cx.run_until_parked();
-        cx.update(|cx| assert_eq!(accounts.read(cx).shown_state(cx), added));
+        cx.update(|cx| {
+            crate::main_window::note_closed(window.window_id(), cx);
+            assert!(crate::main_window::is_hidden(cx));
+            center.update(cx, |center, cx| center.activate(repeat, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!crate::main_window::is_hidden(cx));
+            assert_eq!(accounts.read(cx).shown_state(cx), added);
+            assert_eq!(
+                added.read(cx).selection,
+                Some(Selection::Chat(SHARED_CHAT.into()))
+            );
+
+            center.update(cx, |center, cx| {
+                for chat in [READ_CHAT, REPLY_CHAT] {
+                    center.receive_urgent_for_test(&added, chat, sent_at, cx);
+                    center.receive_urgent_for_test(&shown, chat, sent_at, cx);
+                    let toasts = center.toasts_of(chat);
+                    assert_eq!(toasts.len(), 2);
+                    let id = toasts
+                        .iter()
+                        .find(|(_, app)| app.as_ref() == Some(&shown))
+                        .unwrap()
+                        .0;
+                    if chat == READ_CHAT {
+                        center.mark_read(id, cx);
+                    } else {
+                        center.submit_reply(id, "Demo reply".into(), cx);
+                    }
+                }
+            });
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            for chat in [READ_CHAT, REPLY_CHAT] {
+                assert!(!shown.read(cx).store.chat(chat).unwrap().unwrap().unread);
+                assert!(added.read(cx).store.chat(chat).unwrap().unwrap().unread);
+                assert!(center.read(cx).has_mention(&added, chat, cx));
+                assert!(!center.read(cx).has_mention(&shown, chat, cx));
+            }
+        });
     }
 }

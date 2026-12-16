@@ -164,6 +164,7 @@ pub struct AppState {
     relaunching: bool,
     /// A restart waits for the call that another account holds (ADR 0043): why it restarts.
     relaunch_after_call: Option<&'static str>,
+    pub checking_email: bool,
     pub store: Arc<Store>,
     pub engine: Option<Arc<Engine>>,
     /// Personal Teams Free page-fetch session (ADR 0031); set once personal sync connects.
@@ -324,6 +325,29 @@ pub struct AppHandle(pub Entity<AppState>);
 
 impl Global for AppHandle {}
 
+/// One replacement process for all sessions sharing this GPUI application.
+#[derive(Default)]
+struct ProcessRelaunch {
+    started: bool,
+    #[cfg(any(test, feature = "test-support"))]
+    attempts: usize,
+    #[cfg(any(test, feature = "test-support"))]
+    fail: bool,
+}
+
+impl Global for ProcessRelaunch {}
+
+/// Whether this process already started its replacement, through any restart path.
+pub fn replacement_started(cx: &App) -> bool {
+    cx.try_global::<ProcessRelaunch>()
+        .is_some_and(|process| process.started)
+}
+
+/// Another restart path (a sign-out) started the replacement: no state starts a second one.
+pub fn note_replacement_started(cx: &mut App) {
+    cx.default_global::<ProcessRelaunch>().started = true;
+}
+
 impl EventEmitter<AppEvent> for AppState {}
 
 pub fn selection_for(sidebar: &Sidebar, conversation_id: &str) -> Option<Selection> {
@@ -430,6 +454,7 @@ impl AppState {
             task_dialog_host: None,
             relaunching: false,
             relaunch_after_call: None,
+            checking_email: false,
             store,
             engine: None,
             personal_session: None,
@@ -2116,9 +2141,11 @@ impl AppState {
     /// lands on Work, same as an `Unknown` answer — the web client falls back the same way.
     pub fn submit_cold_start_email(&mut self, email: String, cx: &mut Context<Self>) {
         let email = email.trim().to_owned();
-        if email.is_empty() {
+        if email.is_empty() || self.checking_email {
             return;
         }
+        self.checking_email = true;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             // reqwest needs a Tokio runtime; GPUI's executor only waits for the result.
             let lookup_email = email.clone();
@@ -2172,10 +2199,6 @@ impl AppState {
         self.relaunch_without_call(cx, "switch account");
     }
 
-    /// Stops the managed browser, then re-execs this binary. The next process reads whatever
-    /// [`app_base::account_context::AccountContext`] is on disk now (already updated by the
-    /// caller before this runs). Argv keeps only the account flag instead of threading the
-    /// target context through it.
     /// Restarts now, or once no account holds a call: the restart ends every account's call,
     /// also one in an account the window does not show (ADR 0043).
     fn relaunch_without_call(&mut self, cx: &mut Context<Self>, reason: &'static str) {
@@ -2199,6 +2222,21 @@ impl AppState {
         self.relaunch_after_call.is_some()
     }
 
+    /// Forgets a restart that waits for a call: a sign-out restarts the app itself, and the
+    /// account the restart was for is saved by then and opens on that restart.
+    pub fn drop_pending_relaunch(&mut self) {
+        self.relaunch_after_call = None;
+    }
+
+    /// Cancel the waiting email prompt before switching back to the first account.
+    /// Switching can itself refresh call ownership and release pending restarts.
+    pub fn cancel_email_restart(&mut self) {
+        if self.checking_email {
+            self.checking_email = false;
+            self.relaunch_after_call = None;
+        }
+    }
+
     /// Set by the window for the call another loaded org or account holds. A restart that waited
     /// for that call happens once it ended.
     pub fn set_call_elsewhere(&mut self, elsewhere: bool, cx: &mut Context<Self>) {
@@ -2212,26 +2250,50 @@ impl AppState {
     }
 
     fn relaunch_process(&mut self, cx: &mut Context<Self>, reason: &'static str) {
-        // Tests never start a second copy of the test binary.
-        if cfg!(test) {
-            self.relaunching = true;
+        self.relaunching = true;
+        let process = cx.default_global::<ProcessRelaunch>();
+        if process.started {
             return;
         }
-        let Ok(executable) = std::env::current_exe() else {
-            return;
+        #[cfg(any(test, feature = "test-support"))]
+        let result = {
+            process.attempts += 1;
+            if process.fail {
+                Err(std::io::Error::other("simulated launch failure"))
+            } else {
+                Ok(())
+            }
         };
-        if let Some(browser) = &self.browser {
-            browser.stop();
-        }
-        let mut command = std::process::Command::new(executable);
-        command.args(store::account::process().arguments()).env(
-            app_base::updater::RELAUNCH_ENV,
-            std::process::id().to_string(),
-        );
-        match command.spawn() {
-            Ok(_) => cx.quit(),
+        #[cfg(not(any(test, feature = "test-support")))]
+        let result = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .args(store::account::process().arguments())
+                .env(
+                    app_base::updater::RELAUNCH_ENV,
+                    std::process::id().to_string(),
+                )
+                .spawn()
+                .map(|_| ())
+        });
+        match result {
+            Ok(()) => {
+                process.started = true;
+                #[cfg(not(any(test, feature = "test-support")))]
+                {
+                    if let Some(browser) = &self.browser {
+                        browser.stop();
+                    }
+                    cx.quit();
+                }
+            }
             Err(error) => {
-                app_base::diagnostics::record(format!("could not relaunch for {reason}: {error}"))
+                self.relaunching = false;
+                self.checking_email = false;
+                app_base::diagnostics::record(format!("could not relaunch for {reason}: {error}"));
+                let text = app_base::ui_locale::tr("notice.generic_detail")
+                    .replace("%{detail}", &error.to_string());
+                self.raise_notice(text, None, cx);
+                cx.notify();
             }
         }
     }
@@ -2380,6 +2442,94 @@ mod tests {
                 state.relaunch_without_call(cx, "test");
                 assert!(state.relaunching && !state.relaunch_waits_for_call());
             });
+        });
+    }
+
+    #[gpui_kit::test]
+    fn cancelling_a_waiting_prompt_prevents_restart_at_hangup(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let app = cx.new(|_| {
+                AppState::new(Arc::new(Store::open_in_memory().unwrap()), Mode::default())
+            });
+            app.update(cx, |state, cx| {
+                state.checking_email = true;
+                state.set_call_elsewhere(true, cx);
+                state.relaunch_without_call(cx, "cold start email");
+                assert!(state.relaunch_waits_for_call());
+                state.cancel_email_restart();
+                state.set_call_elsewhere(false, cx);
+                assert!(!state.checking_email && !state.relaunch_waits_for_call());
+            });
+            assert_eq!(cx.default_global::<super::ProcessRelaunch>().attempts, 0);
+        });
+    }
+
+    /// A sign-out drops a restart that waits for a call and starts the one replacement itself;
+    /// a state that would restart later starts none.
+    #[gpui_kit::test]
+    fn a_sign_out_replacement_is_the_only_one(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let app = cx.new(|_| {
+                AppState::new(Arc::new(Store::open_in_memory().unwrap()), Mode::default())
+            });
+            app.update(cx, |state, cx| {
+                state.set_call_elsewhere(true, cx);
+                state.relaunch_without_call(cx, "cold start email");
+                state.drop_pending_relaunch();
+                state.set_call_elsewhere(false, cx);
+                assert!(!state.relaunching);
+            });
+            assert!(!super::replacement_started(cx));
+            super::note_replacement_started(cx);
+            assert!(super::replacement_started(cx));
+            app.update(cx, |state, cx| {
+                state.relaunch_without_call(cx, "switch account")
+            });
+            assert_eq!(cx.default_global::<super::ProcessRelaunch>().attempts, 0);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn two_waiters_launch_once_and_a_failed_launch_allows_retry(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let states = [0, 1].map(|_| {
+                cx.new(|_| {
+                    AppState::new(Arc::new(Store::open_in_memory().unwrap()), Mode::default())
+                })
+            });
+            cx.default_global::<super::ProcessRelaunch>().fail = true;
+            states[0].update(cx, |state, cx| {
+                state.checking_email = true;
+                state.set_call_elsewhere(true, cx);
+                state.relaunch_without_call(cx, "cold start email");
+                state.set_call_elsewhere(false, cx);
+                assert!(
+                    !state.checking_email && !state.relaunching && !state.relaunch_waits_for_call()
+                );
+            });
+            let process = cx.default_global::<super::ProcessRelaunch>();
+            assert_eq!(process.attempts, 1);
+            assert!(!process.started);
+            process.fail = false;
+            for app in &states {
+                app.update(cx, |state, cx| {
+                    state.set_call_elsewhere(true, cx);
+                    state.relaunch_without_call(cx, "cold start email");
+                });
+            }
+            for app in &states {
+                app.update(cx, |state, cx| {
+                    state.set_call_elsewhere(false, cx);
+                    state.set_call_elsewhere(false, cx);
+                    assert!(!state.relaunch_waits_for_call());
+                });
+            }
+            let process = cx.default_global::<super::ProcessRelaunch>();
+            assert!(process.started);
+            assert_eq!(process.attempts, 2);
         });
     }
 

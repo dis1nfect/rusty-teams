@@ -151,7 +151,7 @@ fn message_replace_key(model: &ToastModel) -> String {
     } else if model.status_change {
         format!("status:{}", model.id)
     } else {
-        format!("conversation:{}", model.conversation_id)
+        format!("conversation:{}", model.conversation_key())
     }
 }
 
@@ -293,6 +293,8 @@ mod tests {
             status_change: false,
             urgent,
             org: None,
+            scope: String::new(),
+            watched_owner: None,
             source: None,
         }
     }
@@ -405,6 +407,20 @@ mod tests {
         let payload = message_payload(&model, true, &message_labels());
         let ids: Vec<_> = payload.actions.iter().map(|a| a.id).collect();
         assert_eq!(ids, vec![action::MARK_READ, action::REPLY]);
+    }
+
+    #[test]
+    fn a_shared_chat_publishes_a_banner_for_each_account_and_org() {
+        let mut first = toast(false, false, Preview::Text("first".into()));
+        first.scope = "a/home/".into();
+        first.id = 1;
+        let mut second = first.clone();
+        second.scope = "b/home/".into();
+        second.id = 2;
+        let mut guest = second.clone();
+        guest.scope = "b/guest/".into();
+        guest.id = 3;
+        assert_eq!(published_ids(&[first, second, guest]), vec![1, 2, 3]);
     }
 
     #[test]

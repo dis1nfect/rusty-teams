@@ -205,7 +205,11 @@ impl LoadedOrgs {
                 self.share_account_orgs(cx);
                 self.start_waiting(cx);
             }
-            AppEvent::Sidebar => self.share_unread(&state, cx),
+            AppEvent::Sidebar => {
+                self.share_unread(&state, cx);
+                // The rail's tiles and the panel of other accounts' activity follow the chats.
+                cx.notify();
+            }
             AppEvent::Call => cx.emit(LoadedOrgsEvent::Call),
             _ => {}
         }

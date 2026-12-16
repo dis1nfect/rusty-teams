@@ -1,8 +1,11 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{tooltip::Tooltip, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::other_activity::{OtherActivityEvent, OtherActivityPanel};
 use super::shortcuts::keys_for_label;
 use super::sidebar::{SidebarTab, SidebarView};
 use super::widgets::{RAIL_BADGE, badge_pill, filled_icon, icon};
@@ -18,6 +21,13 @@ const ITEM_HEIGHT: f32 = 52.;
 const ICON_SIZE: f32 = 20.;
 const LABEL_INSET: f32 = 2.;
 const LABEL_HEIGHT: f32 = 12.;
+const PLACE_TILE_SIZE: f32 = 28.;
+/// Tiles the rail shows at most, so a short window keeps room for its items; the panel lists all.
+const MAX_PLACE_TILES: usize = 4;
+const PLACE_BUTTON_SIZE: f32 = 40.;
+const OTHER_BUTTON_ICON: f32 = 20.;
+pub(crate) const OTHER_PLACES_TAG: &str = "shell/islands/rail/other-places";
+pub(crate) const OTHER_ACTIVITY_BUTTON_TAG: &str = "shell/islands/rail/other-activity-button";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RailBadge {
@@ -125,6 +135,9 @@ pub struct RailView {
     activity: Entity<ActivityCenter>,
     sidebar: Entity<SidebarView>,
     runs: Option<Entity<AgentRuns>>,
+    /// "Activity in other accounts and orgs", opened by the button at the bottom (ADR 0043).
+    other_activity: Entity<OtherActivityPanel>,
+    other_activity_open: bool,
     _observations: Vec<Subscription>,
 }
 
@@ -193,11 +206,26 @@ impl RailView {
         if let Some(runs) = &runs {
             observations.push(cx.observe(runs, |_, _, cx| cx.notify()));
         }
+        if let Some(accounts) = crate::loaded_accounts::handle(cx) {
+            observations.push(cx.observe(&accounts, |_, _, cx| cx.notify()));
+        }
+        let other_activity = cx.new(OtherActivityPanel::new);
+        observations.push(cx.subscribe(
+            &other_activity,
+            |this, _, event: &OtherActivityEvent, cx| match event {
+                OtherActivityEvent::Opened => {
+                    this.other_activity_open = false;
+                    cx.notify();
+                }
+            },
+        ));
         RailView {
             state,
             activity,
             sidebar,
             runs,
+            other_activity,
+            other_activity_open: false,
             _observations: observations,
         }
     }
@@ -210,6 +238,112 @@ impl RailView {
                 sidebar.update(cx, |sidebar, cx| sidebar.open_tab(tab, cx));
             })
             .into_any_element()
+    }
+
+    /// The other accounts and orgs as tiles, then the button for their activity, as at the
+    /// bottom of the Teams rail. Nothing while the window holds a single account and org.
+    fn other_places(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let accounts = crate::loaded_accounts::handle(cx)?;
+        let places = accounts.read(cx).other_places(cx);
+        if places.is_empty() {
+            return None;
+        }
+        let any_unread = places.iter().any(|place| place.unread > 0);
+        let tiles = places
+            .into_iter()
+            .take(MAX_PLACE_TILES)
+            .enumerate()
+            .map(|(index, place)| {
+                let accounts = accounts.clone();
+                let tooltip = SharedString::from(place.name.clone());
+                let initial = place
+                    .name
+                    .chars()
+                    .find(|letter| letter.is_alphanumeric())
+                    .map(|letter| letter.to_uppercase().to_string())
+                    .unwrap_or_default();
+                div()
+                    .id(("rail-other-place", index))
+                    .relative()
+                    .size(px(PLACE_BUTTON_SIZE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .hover(|tile| tile.bg(theme::row_hover()))
+                    .child(
+                        div()
+                            .size(px(PLACE_TILE_SIZE))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .bg(theme::accent())
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme::on_accent())
+                            .child(initial),
+                    )
+                    .children(badge(if place.unread > 0 {
+                        RailBadge::Dot
+                    } else {
+                        RailBadge::None
+                    }))
+                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+                    .on_click(move |_, _, cx| match &place.org {
+                        Some(org) => place
+                            .owner
+                            .update(cx, |state, cx| state.switch_org(org, None, cx)),
+                        None => accounts.update(cx, |accounts, cx| {
+                            accounts.show_account_of(&place.owner, cx)
+                        }),
+                    })
+            });
+        let rail = cx.weak_entity();
+        let panel = self.other_activity.clone();
+        let title = tr("other_activity.title");
+        let button = Popover::new("rail-other-activity")
+            .anchor(Anchor::LeftCenter)
+            .offset(px(8.))
+            .open(self.other_activity_open)
+            .on_open_change(move |open, _, cx| {
+                let open = *open;
+                rail.update(cx, |rail, cx| {
+                    rail.other_activity_open = open;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .trigger(
+                Button::new("rail-other-activity-button")
+                    .ghost()
+                    .size(px(PLACE_BUTTON_SIZE))
+                    .rounded(px(10.))
+                    .icon(IconName::Users)
+                    .tooltip(title),
+            )
+            .content(move |_, _, _| panel.clone());
+        Some(
+            v_flex()
+                .debug_selector(|| OTHER_PLACES_TAG.into())
+                .items_center()
+                .gap(px(4.))
+                .pb(px(8.))
+                .children(tiles)
+                .child(
+                    div()
+                        .debug_selector(|| OTHER_ACTIVITY_BUTTON_TAG.into())
+                        .relative()
+                        .child(button)
+                        .children(badge(if any_unread {
+                            RailBadge::Dot
+                        } else {
+                            RailBadge::None
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn agents_running(&self, cx: &App) -> Option<usize> {
@@ -272,6 +406,7 @@ impl Render for RailView {
         } else {
             None
         };
+        let other_places = self.other_places(cx);
         let items = rail_items(
             activity_unread,
             unread_chats as usize,
@@ -290,6 +425,8 @@ impl Render for RailView {
             .gap(px(2.))
             .pt(px(0.))
             .children(items.iter().map(|item| self.item(item, item.tab == active)))
+            .child(div().flex_1())
+            .children(other_places)
     }
 }
 

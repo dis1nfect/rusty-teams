@@ -30,7 +30,7 @@ common:
   open: Abrir
   quit: Encerrar
 notice:
-  restart_after_call: "O Rusty Teams será reiniciado para adicionar a conta quando a chamada terminar."
+  restart_after_call: "O Rusty Teams será reiniciado quando a chamada terminar."
   generic_detail: "Algo deu errado: %{detail}"
   refused_org_no_sign_in: "%{name} solicita um login que o Rusty Teams ainda não consegue exibir aqui, então sua organização inicial está aberta"
   refused_org: "O login em %{name} não foi concluído, então sua organização inicial está aberta. Mude para %{name} novamente para tentar de novo."
@@ -853,3 +853,10 @@ text_viewer:
   open_in_browser: Abrir no navegador
   cant_preview: Não é possível visualizar este arquivo.
   failed: "Não foi possível carregar o arquivo: %{detail}"
+other_activity:
+  title: "Atividade em outras contas e organizações"
+  unread: "Não lidas"
+  channels: "Canais"
+  chats: "Chats"
+  empty: "Não encontramos nenhum resultado."
+  new_messages: "Novas mensagens"

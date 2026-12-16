@@ -37,7 +37,7 @@ common:
   search: "Search"
   unknown: "Unknown"
 notice:
-  restart_after_call: "Rusty Teams restarts to add the account once the call has ended."
+  restart_after_call: "Rusty Teams will restart when the call ends."
   generic_detail: "Something went wrong: %{detail}"
   refused_org_no_sign_in: "%{name} asks for a sign-in that Rusty Teams cannot show here yet, so your home organization is open"
   refused_org: "Sign-in to %{name} did not finish, so your home organization is open. Switch to %{name} again to retry."
@@ -2635,3 +2635,10 @@ errors:
     devtools: "devtools: %{error}"
     parse: "unexpected response: %{error}"
     launch: "launch failed: %{error}"
+other_activity:
+  title: "Activity in other accounts and orgs"
+  unread: "Unread"
+  channels: "Channels"
+  chats: "Chats"
+  empty: "We couldn't find any results."
+  new_messages: "New messages"

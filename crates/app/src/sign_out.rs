@@ -109,6 +109,11 @@ fn custom_session(arguments: impl IntoIterator<Item = String>) -> bool {
 /// Hangs up a running call and waits for it to end, then restarts into the sign-out of
 /// `target`'s account.
 fn start(target: Entity<AppState>, state: Entity<AppState>, cx: &mut App) {
+    // Hanging up releases restarts that wait for the call; the sign-out restarts the app
+    // itself, so none of them may start a replacement of its own first.
+    for waiting in crate::loaded_accounts::all_states(cx) {
+        waiting.update(cx, |state, _| state.drop_pending_relaunch());
+    }
     if !state.read(cx).in_call() {
         restart(&target, cx);
         return;
@@ -132,34 +137,24 @@ fn start(target: Entity<AppState>, state: Entity<AppState>, cx: &mut App) {
 }
 
 fn restart(state: &Entity<AppState>, cx: &mut App) {
-    let marker = marker_path(&state.read(cx).account);
+    let account = state.read(cx).account.clone();
+    // A replacement another path started reads the marker too: it only needs the marker.
+    let replacement_runs = crate::app_state::replacement_started(cx);
     let leave_marker_and_restart = move || {
-        marker
-            .ok_or_else(|| std::io::Error::other("no data folder"))
-            .and_then(|marker| {
-                if let Some(parent) = marker.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(&marker, b"")?;
-                let spawned = std::env::current_exe().and_then(|exe| {
-                    std::process::Command::new(exe)
-                        .args(app_base::start_flags::current_restart_arguments())
-                        .env(
-                            app_base::updater::RELAUNCH_ENV,
-                            std::process::id().to_string(),
-                        )
-                        .spawn()
-                });
-                // Without the new process nobody would finish the sign-out, and the next manual
-                // start would remove the account unasked: take the marker back.
-                if spawned.is_err() {
-                    let _ = std::fs::remove_file(&marker);
-                }
-                spawned.map(|_| ())
-            })
+        commit_marker(&account, || {
+            if replacement_runs {
+                return Ok(());
+            }
+            std::process::Command::new(std::env::current_exe()?)
+                .args(app_base::start_flags::current_restart_arguments())
+                .env(
+                    app_base::updater::RELAUNCH_ENV,
+                    std::process::id().to_string(),
+                )
+                .spawn()?;
+            Ok(())
+        })
     };
-    // An added account leaves the account list first, and stays on it when the restart fails;
-    // the next start removes its files (ADR 0043).
     let accounts = crate::loaded_accounts::handle(cx);
     let added = accounts
         .as_ref()
@@ -174,7 +169,10 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
         _ => leave_marker_and_restart(),
     };
     match result {
-        Ok(()) => cx.quit(),
+        Ok(()) => {
+            crate::app_state::note_replacement_started(cx);
+            cx.quit()
+        }
         Err(error) => {
             app_base::diagnostics::record(format!("sign-out: restart failed: {error}"));
             let text = tr("notice.generic_detail").replace("%{detail}", &error.to_string());
@@ -183,17 +181,44 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
     }
 }
 
-/// Leaves the sign-out marker in `account`'s data folder without a restart: the next start
-/// removes that account's files. Used for an added account that leaves the account list.
-pub fn mark_pending(account: &Account) -> std::io::Result<()> {
+/// Publishes the marker, then starts the replacement, which waits for this process to exit
+/// before it reads the marker. The marker comes first: a replacement must never run while this
+/// process reports a failed sign-out and stays open. When the start fails, the marker goes again,
+/// so no later start signs out unasked.
+fn commit_marker(
+    account: &Account,
+    restart: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let marker = marker_path(account).ok_or_else(|| std::io::Error::other("no data folder"))?;
-    if let Some(parent) = marker.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&marker, b"")
+    stage_marker(&marker, restart)
 }
 
-/// Whether `account`'s sign-out marker is in its data folder; an error when that cannot be told.
+fn stage_marker(
+    marker: &Path,
+    restart: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let parent = marker
+        .parent()
+        .ok_or_else(|| std::io::Error::other("no marker folder"))?;
+    std::fs::create_dir_all(parent)?;
+    let staged = tempfile::NamedTempFile::new_in(parent)?;
+    staged.as_file().sync_all()?;
+    staged.persist(marker)?;
+    if let Err(error) = restart() {
+        if let Err(remove) = std::fs::remove_file(marker) {
+            app_base::diagnostics::record(format!(
+                "sign-out: marker left after a failed restart: {remove}"
+            ));
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub fn mark_pending(account: &Account) -> std::io::Result<()> {
+    commit_marker(account, || Ok(()))
+}
+
 pub fn is_pending(account: &Account) -> std::io::Result<bool> {
     marker_path(account)
         .ok_or_else(|| std::io::Error::other("no data folder"))?
@@ -213,23 +238,54 @@ fn marker_path(account: &Account) -> Option<PathBuf> {
 /// When something cannot be removed the marker stays, so the next start tries again (up to
 /// [`MAX_ATTEMPTS`] starts). Returns the text key of the notice the window shows then.
 pub fn finish_pending(account: &Account) -> Option<&'static str> {
-    let marker = marker_path(account).filter(|marker| marker.exists())?;
+    let marker = marker_path(account)?;
+    finish_marker(&marker, |data_dir| remove_account(account, data_dir))
+}
+
+fn finish_marker(
+    marker: &Path,
+    cleanup: impl FnOnce(&Path) -> Vec<String>,
+) -> Option<&'static str> {
     let data_dir = marker.parent()?;
-    let attempt = attempts(&std::fs::read_to_string(&marker).unwrap_or_default()) + 1;
-    app_base::diagnostics::record(format!("sign-out: finishing, attempt {attempt}"));
-    let failed = remove_account(account, data_dir);
-    if failed.is_empty() {
-        let _ = std::fs::remove_file(&marker);
-        app_base::diagnostics::record("sign-out: account removed from this device");
-        return None;
+    let previous = match std::fs::read_to_string(marker) {
+        Ok(text) => attempts(&text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        // An unreadable marker gets one last attempt, so it cannot retry forever.
+        Err(_) => MAX_ATTEMPTS - 1,
+    };
+    if previous >= MAX_ATTEMPTS {
+        // An earlier start gave up but could not remove the marker: take it away now, or every
+        // start would say so again.
+        let _ = std::fs::remove_file(marker);
+        return Some("sign_out.given_up");
     }
-    let failed = failed.join("; ");
-    if attempt < MAX_ATTEMPTS && std::fs::write(&marker, attempt.to_string()).is_ok() {
-        app_base::diagnostics::record(format!("sign-out: tries again on the next start: {failed}"));
+    // Reserve the attempt before touching the session. A crash or failed registry save
+    // cannot reset the retry budget.
+    let attempt = previous + 1;
+    let reserve = || -> std::io::Result<()> {
+        use std::io::Write;
+        let mut staged = tempfile::NamedTempFile::new_in(data_dir)?;
+        write!(staged, "{attempt}")?;
+        staged.as_file().sync_all()?;
+        staged.persist(marker)?;
+        Ok(())
+    };
+    if let Err(error) = reserve() {
+        app_base::diagnostics::record(format!("sign-out: cannot record attempt: {error}"));
         return Some("sign_out.incomplete");
     }
-    let _ = std::fs::remove_file(&marker);
-    app_base::diagnostics::record(format!("sign-out: given up: {failed}"));
+    let failed = cleanup(data_dir);
+    if failed.is_empty() {
+        if std::fs::remove_file(marker).is_err() {
+            return Some("sign_out.incomplete");
+        }
+        return None;
+    }
+    app_base::diagnostics::record(format!("sign-out attempt {attempt}: {}", failed.join("; ")));
+    if attempt < MAX_ATTEMPTS {
+        return Some("sign_out.incomplete");
+    }
+    let _ = std::fs::remove_file(marker);
     Some("sign_out.given_up")
 }
 
@@ -445,6 +501,70 @@ mod tests {
     use std::time::Instant;
 
     use super::{account_paths, attempts, custom_session, is_account_entry, remove, remove_all};
+
+    #[test]
+    fn only_a_committed_marker_authorizes_cleanup_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(super::MARKER_FILE);
+        assert!(super::stage_marker(&marker, || Err(std::io::Error::other("spawn"))).is_err());
+        assert!(!marker.exists());
+        super::stage_marker(&marker, || Ok(())).unwrap();
+        assert_eq!(super::finish_marker(&marker, |_| vec![]), None);
+        // A standalone start consumed the marker and a new session occupies the slot.
+        assert_eq!(
+            super::finish_marker(&marker, |_| panic!("new session")),
+            None
+        );
+    }
+
+    #[test]
+    fn marker_staging_failure_never_launches_a_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = dir.path().join("blocked");
+        std::fs::write(&blocked, b"file").unwrap();
+        assert!(
+            super::stage_marker(&blocked.join(super::MARKER_FILE), || panic!("spawned")).is_err()
+        );
+    }
+
+    #[test]
+    fn cleanup_stops_after_the_last_attempt_even_with_stale_registry() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(super::MARKER_FILE);
+        super::stage_marker(&marker, || Ok(())).unwrap();
+        for attempt in 1..=super::MAX_ATTEMPTS {
+            let result = super::finish_marker(&marker, |_| vec!["busy".into()]);
+            assert_eq!(
+                result,
+                Some(if attempt == super::MAX_ATTEMPTS {
+                    "sign_out.given_up"
+                } else {
+                    "sign_out.incomplete"
+                })
+            );
+        }
+        assert_eq!(super::finish_marker(&marker, |_| panic!("retried")), None);
+        std::fs::write(&marker, super::MAX_ATTEMPTS.to_string()).unwrap();
+        assert_eq!(
+            super::finish_marker(&marker, |_| panic!("retried")),
+            Some("sign_out.given_up")
+        );
+        // Giving up takes the marker away, so the next start does not say it again.
+        assert!(!marker.exists());
+        assert_eq!(super::finish_marker(&marker, |_| panic!("retried")), None);
+    }
+
+    #[test]
+    fn the_marker_is_published_before_the_replacement_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join(super::MARKER_FILE);
+        super::stage_marker(&marker, || {
+            assert!(marker.exists(), "a replacement must find the marker");
+            Ok(())
+        })
+        .unwrap();
+        assert!(marker.exists());
+    }
 
     #[test]
     fn counts_the_starts_that_tried() {
