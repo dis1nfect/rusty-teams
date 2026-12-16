@@ -151,7 +151,12 @@ pub fn install(
 ) -> Entity<LoadedAccounts> {
     let primary_store = primary.read(cx).store.clone();
     let primary_orgs = loaded_orgs::install(primary, guests, true, cx);
-    let registry = load_registry(&setup);
+    let registry = load_registry(&setup, |key| {
+        let home = primary_orgs.read(cx).home().clone();
+        home.update(cx, |state, cx| {
+            state.raise_notice(app_base::ui_locale::tr(key), None, cx)
+        });
+    });
     let accounts = cx.new(|cx| {
         let subscription = cx.subscribe(&primary_orgs, LoadedAccounts::on_orgs_event);
         let mut accounts = LoadedAccounts {
@@ -189,30 +194,48 @@ pub fn install(
 }
 
 /// Finishes sign-outs of added accounts that a restart left pending, before anything opens them.
-fn load_registry(setup: &AccountsSetup) -> Accounts {
+fn load_registry(setup: &AccountsSetup, mut notice: impl FnMut(&'static str)) -> Accounts {
     let Some(path) = setup.registry_path() else {
         return Accounts::default();
     };
     let mut registry = Accounts::load(&path, &setup.process);
     let before = registry.clone();
+    // The marker may have been published just before an interrupted registry rename.
+    for name in registry.list.clone() {
+        if let Ok(account) = Account::named(&name)
+            && matches!(crate::sign_out::is_pending(&account), Ok(true))
+        {
+            registry.remove(&name, true);
+        }
+    }
     registry.signing_out.retain(|name| {
         let Ok(account) = Account::named(name) else {
             return false;
         };
-        // Another process running this account holds its files: try again next time.
-        if single_instance::is_running(&account.scoped(crate::SINGLE_INSTANCE_NAME)) {
+        // A standalone start can consume the marker and sign in again. Never recreate
+        // a marker from a stale slot name, even if the registry could not be saved.
+        match crate::sign_out::is_pending(&account) {
+            Ok(false) => return false,
+            Err(_) => {
+                notice("sign_out.incomplete");
+                return true;
+            }
+            Ok(true) => {}
+        }
+        let instance = account.scoped(crate::SINGLE_INSTANCE_NAME);
+        if single_instance::is_running(&instance)
+            || single_instance::claim(&instance, false, "") != single_instance::Claim::Primary
+        {
             return true;
         }
-        // A start cut off between saving the list and leaving the marker still signs out.
-        if !crate::sign_out::is_pending(&account) {
-            crate::sign_out::mark_pending(&account);
+        if let Some(key) = crate::sign_out::finish_pending(&account) {
+            notice(key);
+            return key == "sign_out.incomplete";
         }
-        let pending = crate::sign_out::finish_pending(&account) == Some("sign_out.incomplete");
-        // Its folder goes too once nothing is left in it, so slot names do not keep climbing.
-        if !pending && let Some(folder) = account.data_local_dir() {
+        if let Some(folder) = account.data_local_dir() {
             let _ = std::fs::remove_dir(folder);
         }
-        pending
+        false
     });
     if registry != before
         && let Err(error) = registry.save(&path)
@@ -366,7 +389,11 @@ impl LoadedAccounts {
             return;
         }
         let name = self.registry.new_slot(&self.setup.process, |name| {
-            !self.setup.demo && app_base::accounts::folder_exists(name)
+            !self.setup.demo
+                && (app_base::accounts::folder_exists(name)
+                    || Account::named(name).is_ok_and(|account| {
+                        single_instance::is_running(&account.scoped(crate::SINGLE_INSTANCE_NAME))
+                    }))
         });
         let Ok(account) = Account::named(&name) else {
             return;
@@ -386,10 +413,15 @@ impl LoadedAccounts {
         let account = self.accounts[index].orgs.read(cx).account().clone();
         if let Some(name) = account.name() {
             // Its cache may already exist: the next start removes it.
-            self.registry.remove(name, true);
-            if !self.setup.demo {
-                crate::sign_out::mark_pending(&account);
+            if !self.setup.demo
+                && let Err(error) = crate::sign_out::mark_pending(&account)
+            {
+                let text = app_base::ui_locale::tr("notice.generic_detail")
+                    .replace("%{detail}", &error.to_string());
+                state.update(cx, |state, cx| state.raise_notice(text, None, cx));
+                return;
             }
+            self.registry.remove(name, true);
         }
         if self.shown == index {
             self.show_index(0, None, cx);
@@ -455,10 +487,11 @@ impl LoadedAccounts {
             {
                 return None;
             }
-            if crate::sign_out::finish_pending(&account).is_some() {
+            if !matches!(crate::sign_out::is_pending(&account), Ok(false)) {
                 app_base::diagnostics::record(
                     "accounts: a sign-out of an added account is pending",
                 );
+                return None;
             }
         }
         let arguments = self.setup.arguments();
@@ -750,9 +783,16 @@ mod tests {
         cx.update(|cx| {
             assert_eq!(accounts.read(cx).shown_state(cx), added);
             accounts.update(cx, |accounts, cx| accounts.cancel_added(&added, cx));
-            assert_eq!(accounts.read(cx).len(), 1);
-            assert_eq!(accounts.read(cx).shown_state(cx), primary);
-            assert!(primary.read(cx).shown);
+            let loaded = accounts.read(cx);
+            assert_eq!(loaded.len(), 1);
+            // Back to the first account, on the guest org it showed last.
+            let shown = loaded.shown_state(cx);
+            assert!(loaded.is_primary(&shown, cx));
+            assert_eq!(
+                shown.read(cx).org().map(|org| org.id.as_str()),
+                Some(GUEST_ORG)
+            );
+            assert!(shown.read(cx).shown);
         });
     }
 
