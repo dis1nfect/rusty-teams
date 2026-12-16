@@ -185,22 +185,19 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
 
 /// Leaves the sign-out marker in `account`'s data folder without a restart: the next start
 /// removes that account's files. Used for an added account that leaves the account list.
-pub fn mark_pending(account: &Account) {
-    let Some(marker) = marker_path(account) else {
-        return;
-    };
-    let written = marker
-        .parent()
-        .map_or(Ok(()), std::fs::create_dir_all)
-        .and_then(|()| std::fs::write(&marker, b""));
-    if let Err(error) = written {
-        app_base::diagnostics::record(format!("sign-out: marker not written: {error}"));
+pub fn mark_pending(account: &Account) -> std::io::Result<()> {
+    let marker = marker_path(account).ok_or_else(|| std::io::Error::other("no data folder"))?;
+    if let Some(parent) = marker.parent() {
+        std::fs::create_dir_all(parent)?;
     }
+    std::fs::write(&marker, b"")
 }
 
-/// Whether `account`'s sign-out marker is in its data folder.
-pub fn is_pending(account: &Account) -> bool {
-    marker_path(account).is_some_and(|marker| marker.exists())
+/// Whether `account`'s sign-out marker is in its data folder; an error when that cannot be told.
+pub fn is_pending(account: &Account) -> std::io::Result<bool> {
+    marker_path(account)
+        .ok_or_else(|| std::io::Error::other("no data folder"))?
+        .try_exists()
 }
 
 fn marker_path(account: &Account) -> Option<PathBuf> {
