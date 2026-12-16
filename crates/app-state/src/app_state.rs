@@ -337,6 +337,17 @@ struct ProcessRelaunch {
 
 impl Global for ProcessRelaunch {}
 
+/// Whether this process already started its replacement, through any restart path.
+pub fn replacement_started(cx: &App) -> bool {
+    cx.try_global::<ProcessRelaunch>()
+        .is_some_and(|process| process.started)
+}
+
+/// Another restart path (a sign-out) started the replacement: no state starts a second one.
+pub fn note_replacement_started(cx: &mut App) {
+    cx.default_global::<ProcessRelaunch>().started = true;
+}
+
 impl EventEmitter<AppEvent> for AppState {}
 
 pub fn selection_for(sidebar: &Sidebar, conversation_id: &str) -> Option<Selection> {
@@ -2211,6 +2222,12 @@ impl AppState {
         self.relaunch_after_call.is_some()
     }
 
+    /// Forgets a restart that waits for a call: a sign-out restarts the app itself, and the
+    /// account the restart was for is saved by then and opens on that restart.
+    pub fn drop_pending_relaunch(&mut self) {
+        self.relaunch_after_call = None;
+    }
+
     /// Cancel the waiting email prompt before switching back to the first account.
     /// Switching can itself refresh call ownership and release pending restarts.
     pub fn cancel_email_restart(&mut self) {
@@ -2443,6 +2460,32 @@ mod tests {
                 state.cancel_email_restart();
                 state.set_call_elsewhere(false, cx);
                 assert!(!state.checking_email && !state.relaunch_waits_for_call());
+            });
+            assert_eq!(cx.default_global::<super::ProcessRelaunch>().attempts, 0);
+        });
+    }
+
+    /// A sign-out drops a restart that waits for a call and starts the one replacement itself;
+    /// a state that would restart later starts none.
+    #[gpui_kit::test]
+    fn a_sign_out_replacement_is_the_only_one(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            let app = cx.new(|_| {
+                AppState::new(Arc::new(Store::open_in_memory().unwrap()), Mode::default())
+            });
+            app.update(cx, |state, cx| {
+                state.set_call_elsewhere(true, cx);
+                state.relaunch_without_call(cx, "cold start email");
+                state.drop_pending_relaunch();
+                state.set_call_elsewhere(false, cx);
+                assert!(!state.relaunching);
+            });
+            assert!(!super::replacement_started(cx));
+            super::note_replacement_started(cx);
+            assert!(super::replacement_started(cx));
+            app.update(cx, |state, cx| {
+                state.relaunch_without_call(cx, "switch account")
             });
             assert_eq!(cx.default_global::<super::ProcessRelaunch>().attempts, 0);
         });
