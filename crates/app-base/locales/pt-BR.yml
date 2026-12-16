@@ -732,6 +732,8 @@ status_menu:
   view_account: Ver conta
   sign_out: "Sair"
   switch_account: "Alternar conta"
+  add_account: "Adicionar outra conta"
+  new_account: "Nova conta"
   set_status_message: Definir mensagem de status
   resume_notifications: Retomar notificações
   chat_list: Lista de chats

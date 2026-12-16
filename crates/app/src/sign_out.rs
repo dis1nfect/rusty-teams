@@ -72,6 +72,8 @@ pub fn confirm(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
         state.update(cx, |state, cx| state.raise_notice(tr(key), None, cx));
         return;
     }
+    // The account the menu belongs to signs out; a call any account holds ends first.
+    let target = state.clone();
     let state = crate::loaded_orgs::call_or_shown(cx).unwrap_or_else(|| state.clone());
     let app = [("app", app_base::APP_NAME)];
     let mut description = tr_with("sign_out.body", &app);
@@ -79,7 +81,7 @@ pub fn confirm(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
         description = format!("{description}\n\n{}", tr("sign_out.in_call"));
     }
     window.open_alert_dialog(cx, move |alert, _, _| {
-        let state = state.clone();
+        let (state, target) = (state.clone(), target.clone());
         let cancel = Button::new("sign-out-cancel")
             .label(tr("common.cancel"))
             .on_click(|_, window, cx| window.close_dialog(cx));
@@ -88,7 +90,7 @@ pub fn confirm(state: &Entity<AppState>, window: &mut Window, cx: &mut App) {
             .danger()
             .on_click(move |_, window, cx| {
                 window.close_dialog(cx);
-                start(state.clone(), cx);
+                start(target.clone(), state.clone(), cx);
             });
         alert
             .title(tr("sign_out.title"))
@@ -104,10 +106,11 @@ fn custom_session(arguments: impl IntoIterator<Item = String>) -> bool {
         .any(|argument| CUSTOM_SESSION_FLAGS.contains(&argument.as_str()))
 }
 
-/// Hangs up a running call and waits for it to end, then restarts into the sign-out.
-fn start(state: Entity<AppState>, cx: &mut App) {
+/// Hangs up a running call and waits for it to end, then restarts into the sign-out of
+/// `target`'s account.
+fn start(target: Entity<AppState>, state: Entity<AppState>, cx: &mut App) {
     if !state.read(cx).in_call() {
-        restart(&state, cx);
+        restart(&target, cx);
         return;
     }
     state.update(cx, |state, cx| state.hang_up_all(cx));
@@ -123,12 +126,19 @@ fn start(state: Entity<AppState>, cx: &mut App) {
             }
             cx.background_executor().timer(HANG_UP_POLL).await;
         }
-        cx.update(|cx| restart(&state, cx));
+        cx.update(|cx| restart(&target, cx));
     })
     .detach();
 }
 
 fn restart(state: &Entity<AppState>, cx: &mut App) {
+    // An added account leaves the account list; the next start removes its files (ADR 0043).
+    let added = crate::loaded_accounts::handle(cx).is_some_and(|accounts| {
+        accounts.update(cx, |accounts, cx| accounts.forget_for_sign_out(state, cx))
+    });
+    if added {
+        app_base::diagnostics::record("sign-out: an added account leaves this device");
+    }
     let result = marker_path(&state.read(cx).account)
         .ok_or_else(|| std::io::Error::other("no data folder"))
         .and_then(|marker| {
@@ -159,6 +169,21 @@ fn restart(state: &Entity<AppState>, cx: &mut App) {
             let text = tr("notice.generic_detail").replace("%{detail}", &error.to_string());
             state.update(cx, |state, cx| state.raise_notice(text, None, cx));
         }
+    }
+}
+
+/// Leaves the sign-out marker in `account`'s data folder without a restart: the next start
+/// removes that account's files. Used for an added account that leaves the account list.
+pub fn mark_pending(account: &Account) {
+    let Some(marker) = marker_path(account) else {
+        return;
+    };
+    let written = marker
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&marker, b""));
+    if let Err(error) = written {
+        app_base::diagnostics::record(format!("sign-out: marker not written: {error}"));
     }
 }
 

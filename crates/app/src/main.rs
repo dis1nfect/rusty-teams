@@ -22,6 +22,7 @@ mod linux_install;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod linux_park;
 mod linux_update;
+mod loaded_accounts;
 mod loaded_orgs;
 #[cfg(any(target_os = "macos", test))]
 mod mac_terminate;
@@ -62,7 +63,7 @@ const WINDOW_HEIGHT: f32 = 820.;
 const WINDOW_MIN_WIDTH: f32 = 640.;
 const WINDOW_MIN_HEIGHT: f32 = 480.;
 const ENDPOINT_UNREGISTER_TIMEOUT: Duration = Duration::from_millis(800);
-const SINGLE_INSTANCE_NAME: &str = "rusty-teams";
+pub(crate) const SINGLE_INSTANCE_NAME: &str = "rusty-teams";
 
 #[derive(Default)]
 struct Arguments {
@@ -286,6 +287,9 @@ fn main() {
         call_reports,
     );
     let user_input = user_activity::UserInput::new();
+    let accounts_user_input = user_input.clone();
+    let accounts_exit = loaded_accounts::ExitHooks::default();
+    let exit_hooks = accounts_exit.clone();
     #[cfg(windows)]
     session.start(
         &arguments,
@@ -335,12 +339,12 @@ fn main() {
             gpui_kit::init(cx);
             #[cfg(target_os = "macos")]
             let browser_on_quit = browser.clone();
+            #[cfg(target_os = "macos")]
+            let accounts_exit_on_quit = accounts_exit.clone();
             cx.on_app_quit(move |cx| {
                 // The process ends after this: a call report still waiting for its
                 // diagnostics or for the writer task is written now, or it is lost.
-                let states = loaded_orgs::handle(cx)
-                    .map(|orgs| orgs.read(cx).states())
-                    .unwrap_or_default();
+                let states = loaded_accounts::all_states(cx);
                 for state in states {
                     state.update(cx, |state, _| state.write_call_reports_on_quit());
                 }
@@ -350,6 +354,8 @@ fn main() {
                 if let Some(browser) = &browser_on_quit {
                     browser.stop();
                 }
+                #[cfg(target_os = "macos")]
+                accounts_exit_on_quit.stop_browsers();
                 updater::exit_after_grace();
                 async {}
             })
@@ -402,7 +408,20 @@ fn main() {
             if let Some(events) = events {
                 events.forward(state.clone(), cx);
             }
-            loaded_orgs::install(state.clone(), guests, cx);
+            loaded_accounts::install(
+                state.clone(),
+                guests,
+                loaded_accounts::AccountsSetup {
+                    process: ::store::account::process().clone(),
+                    demo: arguments.demo,
+                    read_only: arguments.read_only,
+                    demo_sync: arguments.demo_sync,
+                    enabled: arguments.database.is_none() && arguments.endpoint.is_none(),
+                    user_input: accounts_user_input,
+                    exit: accounts_exit,
+                },
+                cx,
+            );
 
             // The main window decides when to quit (see `main_window`): closing it into
             // the tray leaves the app running without windows.
@@ -465,6 +484,9 @@ fn main() {
             .detach();
         });
     presence.on_exit(ENDPOINT_UNREGISTER_TIMEOUT);
+    exit_hooks.unregister_presence(ENDPOINT_UNREGISTER_TIMEOUT);
+    #[cfg(target_os = "linux")]
+    exit_hooks.stop_browsers();
     #[cfg(target_os = "linux")]
     if let Some(browser) = browser_on_exit {
         browser.stop();

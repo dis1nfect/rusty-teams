@@ -9,7 +9,7 @@
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, v_flex};
+use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::*;
 
 use super::title_bar::{TITLE_BAR_HEIGHT, app_icon_image};
@@ -60,6 +60,24 @@ impl ColdStartEmailPrompt {
         self.input.read(cx).value().trim().to_owned()
     }
 
+    /// An account added from the account menu can be left again before it signs in.
+    fn added_account(&self, cx: &App) -> Option<Entity<crate::loaded_accounts::LoadedAccounts>> {
+        crate::loaded_accounts::handle(cx).filter(|accounts| {
+            let accounts = accounts.read(cx);
+            accounts.len() > 1 && !accounts.is_primary(&self.app, cx)
+        })
+    }
+
+    fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.checking {
+            return;
+        }
+        let app = self.app.clone();
+        if let Some(accounts) = self.added_account(cx) {
+            accounts.update(cx, |accounts, cx| accounts.cancel_added(&app, cx));
+        }
+    }
+
     fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if self.checking {
             return;
@@ -79,6 +97,12 @@ impl ColdStartEmailPrompt {
 impl Render for ColdStartEmailPrompt {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let checking = self.checking;
+        let cancel = self.added_account(cx).map(|_| {
+            Button::new("cold-start-email-cancel")
+                .label(tr("common.cancel"))
+                .disabled(checking)
+                .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+        });
         let app_icon = crate::active_appearance::current(cx).app_icon;
         v_flex()
             .id("cold-start-email-prompt")
@@ -113,15 +137,17 @@ impl Render for ColdStartEmailPrompt {
                     .child(Input::new(&self.input).disabled(checking)),
             )
             .child(
-                Button::new("cold-start-email-submit")
-                    .primary()
-                    .label(if checking {
-                        tr("auth.email_prompt.checking")
-                    } else {
-                        tr("auth.email_prompt.continue")
-                    })
-                    .disabled(checking)
-                    .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                h_flex().gap(px(8.)).children(cancel).child(
+                    Button::new("cold-start-email-submit")
+                        .primary()
+                        .label(if checking {
+                            tr("auth.email_prompt.checking")
+                        } else {
+                            tr("auth.email_prompt.continue")
+                        })
+                        .disabled(checking)
+                        .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                ),
             )
     }
 }

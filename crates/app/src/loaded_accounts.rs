@@ -1,0 +1,672 @@
+//! Several Microsoft accounts in one window, as in new Teams (ADR 0043).
+//!
+//! The account the process was started for is always loaded first. Every other account the user
+//! added is a named account slot (ADR 0030) with its own session, cache and sign-in browser,
+//! opened in this process. Each account keeps its orgs in its own [`LoadedOrgs`]; the window
+//! shows one account's shown org, and the others keep syncing behind it, so their toasts, rings
+//! and unread counts still come in. Switching shows the other account's views in place.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_base::accounts::Accounts;
+use app_base::presence_link;
+use app_base::single_instance;
+use app_base::user_activity::UserInput;
+use gpui_kit::*;
+use store::Store;
+use store::account::Account;
+
+use crate::account_session::AccountSession;
+use crate::app_state::AppState;
+use crate::loaded_orgs::{self, LoadedOrgs, LoadedOrgsEvent};
+use crate::views::shell::OpenTarget;
+
+/// What the process needs to stop for every account when it quits: the presence endpoints to
+/// unregister and, on Linux and macOS, the sign-in browsers.
+#[derive(Clone, Default)]
+pub struct ExitHooks(Arc<Mutex<ExitList>>);
+
+#[derive(Default)]
+struct ExitList {
+    presence: Vec<presence_link::Unregister>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    browsers: Vec<crate::linux_browser::BrowserHost>,
+}
+
+impl ExitHooks {
+    fn add(&self, session: &AccountSession) {
+        let mut list = self.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        list.presence.push(session.presence());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        list.browsers.extend(session.browser());
+    }
+
+    /// Unregisters the presence endpoint of every added account. Each gets `timeout`.
+    pub fn unregister_presence(&self, timeout: Duration) {
+        let presence = std::mem::take(
+            &mut self
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .presence,
+        );
+        for unregister in presence {
+            unregister.on_exit(timeout);
+        }
+    }
+
+    /// Stops the sign-in browser of every added account.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    pub fn stop_browsers(&self) {
+        let browsers = std::mem::take(
+            &mut self
+                .0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .browsers,
+        );
+        for browser in browsers {
+            browser.stop();
+        }
+    }
+}
+
+/// What opening another account needs from the start of the process.
+pub struct AccountsSetup {
+    pub process: Account,
+    pub demo: bool,
+    pub read_only: bool,
+    pub demo_sync: Option<Duration>,
+    /// `--database` and `--endpoint` point at one session the app does not own: no other
+    /// accounts then.
+    pub enabled: bool,
+    pub user_input: Arc<UserInput>,
+    pub exit: ExitHooks,
+}
+
+impl AccountsSetup {
+    fn arguments(&self) -> crate::Arguments {
+        crate::Arguments {
+            demo: self.demo,
+            // The demo's other account is a personal one, so the two look different.
+            demo_personal: self.demo,
+            read_only: self.read_only,
+            demo_sync: self.demo_sync,
+            ..crate::Arguments::default()
+        }
+    }
+
+    fn registry_path(&self) -> Option<std::path::PathBuf> {
+        (!self.demo && self.enabled)
+            .then(|| Accounts::path(&self.process))
+            .flatten()
+    }
+}
+
+struct LoadedAccount {
+    orgs: Entity<LoadedOrgs>,
+    _subscription: Subscription,
+}
+
+pub struct LoadedAccounts {
+    setup: AccountsSetup,
+    /// The process account's cache: every account reads the app settings there.
+    primary_store: Arc<Store>,
+    registry: Accounts,
+    accounts: Vec<LoadedAccount>,
+    shown: usize,
+}
+
+pub enum LoadedAccountsEvent {
+    /// The window shows another account or org, or should open `open` in the one it shows.
+    Shown { open: Option<OpenTarget> },
+    /// An org or an account was stopped; its views go.
+    Closed(Entity<AppState>),
+}
+
+impl EventEmitter<LoadedAccountsEvent> for LoadedAccounts {}
+
+struct LoadedAccountsHandle(Entity<LoadedAccounts>);
+
+impl Global for LoadedAccountsHandle {}
+
+/// One row of the account menu for an account the window does not show.
+#[derive(Clone)]
+pub struct OtherAccount {
+    /// The account's home org: its profile and the state a pick shows.
+    pub home: Entity<AppState>,
+    pub label: String,
+    pub email: String,
+    pub unread: usize,
+}
+
+/// Holds the process account and opens every account added before, showing the one the window
+/// showed last time.
+pub fn install(
+    primary: Entity<AppState>,
+    guests: crate::loaded_orgs::GuestSetup,
+    setup: AccountsSetup,
+    cx: &mut App,
+) -> Entity<LoadedAccounts> {
+    let primary_store = primary.read(cx).store.clone();
+    let primary_orgs = loaded_orgs::install(primary, guests, true, cx);
+    let registry = load_registry(&setup);
+    let accounts = cx.new(|cx| {
+        let subscription = cx.subscribe(&primary_orgs, LoadedAccounts::on_orgs_event);
+        let mut accounts = LoadedAccounts {
+            setup,
+            primary_store,
+            registry,
+            accounts: vec![LoadedAccount {
+                orgs: primary_orgs,
+                _subscription: subscription,
+            }],
+            shown: 0,
+        };
+        for name in accounts.registry.list.clone() {
+            let Ok(account) = Account::named(&name) else {
+                continue;
+            };
+            if accounts.open_account(account, cx).is_none() {
+                app_base::diagnostics::record(format!(
+                    "accounts: {name} not opened here, it runs on its own"
+                ));
+            }
+        }
+        accounts
+    });
+    cx.set_global(LoadedAccountsHandle(accounts.clone()));
+    let shown = accounts.read(cx).registry.shown.clone();
+    if let Some(name) = shown {
+        accounts.update(cx, |accounts, cx| {
+            if let Some(index) = accounts.index_of_name(&name, cx) {
+                accounts.show_index(index, None, cx);
+            }
+        });
+    }
+    accounts
+}
+
+/// Finishes sign-outs of added accounts that a restart left pending, before anything opens them.
+fn load_registry(setup: &AccountsSetup) -> Accounts {
+    let Some(path) = setup.registry_path() else {
+        return Accounts::default();
+    };
+    let mut registry = Accounts::load(&path, &setup.process);
+    let before = registry.clone();
+    registry.signing_out.retain(|name| {
+        let Ok(account) = Account::named(name) else {
+            return false;
+        };
+        // Another process running this account holds its files: try again next time.
+        if single_instance::is_running(&account.scoped(crate::SINGLE_INSTANCE_NAME)) {
+            return true;
+        }
+        crate::sign_out::finish_pending(&account) == Some("sign_out.incomplete")
+    });
+    if registry != before
+        && let Err(error) = registry.save(&path)
+    {
+        app_base::diagnostics::record(format!("accounts: list not saved: {error}"));
+    }
+    registry
+}
+
+pub fn handle(cx: &App) -> Option<Entity<LoadedAccounts>> {
+    cx.try_global::<LoadedAccountsHandle>()
+        .map(|handle| handle.0.clone())
+}
+
+/// Every loaded org of every account: the process account's orgs first.
+pub fn all_states(cx: &App) -> Vec<Entity<AppState>> {
+    handle(cx)
+        .map(|accounts| accounts.read(cx).states(cx))
+        .unwrap_or_default()
+}
+
+/// The org the window shows.
+pub fn shown_state(cx: &App) -> Option<Entity<AppState>> {
+    Some(handle(cx)?.read(cx).shown_state(cx))
+}
+
+/// Every account's home org, where its rings and meeting reminders come from.
+pub fn homes(cx: &App) -> Vec<Entity<AppState>> {
+    handle(cx)
+        .map(|accounts| accounts.read(cx).homes(cx))
+        .unwrap_or_default()
+}
+
+/// The home org of the account the window shows.
+pub fn shown_home(cx: &App) -> Option<Entity<AppState>> {
+    let accounts = handle(cx)?;
+    let accounts = accounts.read(cx);
+    Some(
+        accounts.accounts[accounts.shown]
+            .orgs
+            .read(cx)
+            .home()
+            .clone(),
+    )
+}
+
+impl LoadedAccounts {
+    pub fn shown_state(&self, cx: &App) -> Entity<AppState> {
+        self.accounts[self.shown].orgs.read(cx).shown().clone()
+    }
+
+    pub fn states(&self, cx: &App) -> Vec<Entity<AppState>> {
+        self.accounts
+            .iter()
+            .flat_map(|account| account.orgs.read(cx).states())
+            .collect()
+    }
+
+    pub fn homes(&self, cx: &App) -> Vec<Entity<AppState>> {
+        self.accounts
+            .iter()
+            .map(|account| account.orgs.read(cx).home().clone())
+            .collect()
+    }
+
+    /// Whether `state` belongs to the account the process was started for.
+    pub fn is_primary(&self, state: &Entity<AppState>, cx: &App) -> bool {
+        self.index_of_state(state, cx) == Some(0)
+    }
+
+    /// The accounts the window does not show, for the account menu.
+    pub fn others(&self, cx: &App) -> Vec<OtherAccount> {
+        self.accounts
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != self.shown)
+            .map(|(_, account)| {
+                let orgs = account.orgs.read(cx);
+                let home = orgs.home().clone();
+                let unread = orgs
+                    .states()
+                    .iter()
+                    .map(|state| {
+                        crate::notify::unread_conversation_ids(&state.read(cx).sidebar).len()
+                    })
+                    .sum();
+                let (label, email) = account_label(&home, cx);
+                OtherAccount {
+                    home,
+                    label,
+                    email,
+                    unread,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether another account counts unread chats, for the badge on the title-bar picture.
+    pub fn others_unread(&self, cx: &App) -> bool {
+        self.others(cx).iter().any(|account| account.unread > 0)
+    }
+
+    /// "Add another account" is offered unless a `--database` or `--endpoint` start pins the
+    /// app to one session.
+    pub fn can_add(&self) -> bool {
+        self.setup.enabled
+    }
+
+    pub fn len(&self) -> usize {
+        self.accounts.len()
+    }
+
+    fn index_of_state(&self, state: &Entity<AppState>, cx: &App) -> Option<usize> {
+        self.accounts
+            .iter()
+            .position(|account| account.orgs.read(cx).states().contains(state))
+    }
+
+    fn index_of_name(&self, name: &str, cx: &App) -> Option<usize> {
+        self.accounts
+            .iter()
+            .position(|account| account.orgs.read(cx).account().name() == Some(name))
+    }
+
+    /// Shows the account `state` belongs to, with the org it showed last.
+    pub fn show_account_of(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of_state(state, cx) {
+            self.show_index(index, None, cx);
+        }
+    }
+
+    fn show_index(&mut self, index: usize, open: Option<OpenTarget>, cx: &mut Context<Self>) {
+        if index != self.shown && index < self.accounts.len() {
+            let previous = std::mem::replace(&mut self.shown, index);
+            self.accounts[previous]
+                .orgs
+                .clone()
+                .update(cx, |orgs, cx| orgs.set_visible(false, cx));
+            self.accounts[index]
+                .orgs
+                .clone()
+                .update(cx, |orgs, cx| orgs.set_visible(true, cx));
+            let name = self.accounts[index]
+                .orgs
+                .read(cx)
+                .account()
+                .name()
+                .filter(|_| index != 0)
+                .map(str::to_owned);
+            self.registry.show(name.as_deref());
+            self.save_registry();
+            self.follow_call(cx);
+        }
+        cx.emit(LoadedAccountsEvent::Shown { open });
+        cx.notify();
+    }
+
+    /// "Add another account": a new account slot that starts with the sign-in email prompt. Once
+    /// the email is known the app restarts, and the new account signs in beside the others.
+    pub fn add_account(&mut self, cx: &mut Context<Self>) {
+        if !self.setup.enabled {
+            return;
+        }
+        let name = self.registry.new_slot(&self.setup.process, |name| {
+            !self.setup.demo && app_base::accounts::folder_exists(name)
+        });
+        let Ok(account) = Account::named(&name) else {
+            return;
+        };
+        let Some(index) = self.open_account(account, cx) else {
+            return;
+        };
+        self.registry.add(&name);
+        self.show_index(index, None, cx);
+    }
+
+    /// Leaves an added account whose email prompt the user cancelled: back to the first account.
+    pub fn cancel_added(&mut self, state: &Entity<AppState>, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of_state(state, cx).filter(|index| *index != 0) else {
+            return;
+        };
+        let account = self.accounts[index].orgs.read(cx).account().clone();
+        if let Some(name) = account.name() {
+            // Its cache may already exist: the next start removes it.
+            self.registry.remove(name, true);
+            if !self.setup.demo {
+                crate::sign_out::mark_pending(&account);
+            }
+        }
+        if self.shown == index {
+            self.show_index(0, None, cx);
+        }
+        let removed = self.accounts.remove(index);
+        if self.shown > index {
+            self.shown -= 1;
+        }
+        self.save_registry();
+        let states = removed.orgs.read(cx).states();
+        for state in states {
+            if let Some(center) = crate::views::shell::notification_center(cx) {
+                center.update(cx, |center, _| center.forget_org(&state));
+            }
+            crate::views::shell::forget_org_parts(&state, cx);
+            cx.emit(LoadedAccountsEvent::Closed(state));
+        }
+        cx.notify();
+    }
+
+    /// A sign-out of an added account takes it off the list; the restart that follows removes
+    /// its files. Returns false for the process account, whose sign-out works as before.
+    pub fn forget_for_sign_out(&mut self, state: &Entity<AppState>, cx: &App) -> bool {
+        let Some(index) = self.index_of_state(state, cx).filter(|index| *index != 0) else {
+            return false;
+        };
+        let account = self.accounts[index].orgs.read(cx).account().clone();
+        let Some(name) = account.name() else {
+            return false;
+        };
+        self.registry.remove(name, true);
+        self.save_registry();
+        true
+    }
+
+    fn save_registry(&self) {
+        let Some(path) = self.setup.registry_path() else {
+            return;
+        };
+        if let Err(error) = self.registry.save(&path) {
+            app_base::diagnostics::record(format!("accounts: list not saved: {error}"));
+        }
+    }
+
+    /// Opens `account` in this process, behind the shown one. `None` when another process
+    /// already runs it (`teams --account <name>`).
+    fn open_account(&mut self, account: Account, cx: &mut Context<Self>) -> Option<usize> {
+        if !self.setup.demo {
+            let instance = account.scoped(crate::SINGLE_INSTANCE_NAME).into_owned();
+            if single_instance::is_running(&instance)
+                || single_instance::claim(&instance, false, "") != single_instance::Claim::Primary
+            {
+                return None;
+            }
+            if crate::sign_out::finish_pending(&account).is_some() {
+                app_base::diagnostics::record(
+                    "accounts: a sign-out of an added account is pending",
+                );
+            }
+        }
+        let arguments = self.setup.arguments();
+        let mut session = AccountSession::open(account, &arguments);
+        session
+            .store
+            .take_app_settings_from(self.primary_store.clone());
+        #[cfg(windows)]
+        session.start(
+            &arguments,
+            &self.setup.user_input,
+            format!(
+                "{} - {}",
+                app_base::app_name(),
+                app_base::ui_locale::tr("auth.sign_in")
+            ),
+        );
+        #[cfg(not(windows))]
+        session.start(&arguments, &self.setup.user_input);
+        self.setup.exit.add(&session);
+        let (store, mode, guests) = (session.store.clone(), session.mode, session.guests());
+        let mut events = None;
+        let state = cx.new(|_| {
+            let mut state = AppState::new(store, mode);
+            events = session.connect(&mut state);
+            state
+        });
+        if self.setup.demo {
+            crate::demo::start_session(&state, cx);
+            // One org: the demo's org list belongs to the first account.
+            state.update(cx, |state, _| {
+                state.orgs.replace_list(Vec::new());
+                state.org_unread.clear();
+                state.org_sign_in.clear();
+            });
+        }
+        if let Some(events) = events {
+            events.forward(state.clone(), cx);
+        }
+        if let Some(center) = crate::views::shell::notification_center(cx) {
+            center.update(cx, |center, cx| center.watch_org(&state, cx));
+        }
+        let orgs = loaded_orgs::install(state, guests, false, cx);
+        let subscription = cx.subscribe(&orgs, Self::on_orgs_event);
+        self.accounts.push(LoadedAccount {
+            orgs,
+            _subscription: subscription,
+        });
+        Some(self.accounts.len() - 1)
+    }
+
+    fn on_orgs_event(
+        &mut self,
+        orgs: Entity<LoadedOrgs>,
+        event: &LoadedOrgsEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self
+            .accounts
+            .iter()
+            .position(|account| account.orgs == orgs)
+        else {
+            return;
+        };
+        match event {
+            LoadedOrgsEvent::Shown { open, requested } => {
+                if index == self.shown {
+                    cx.emit(LoadedAccountsEvent::Shown { open: open.clone() });
+                } else if *requested {
+                    self.show_index(index, open.clone(), cx);
+                }
+            }
+            LoadedOrgsEvent::Closed(state) => cx.emit(LoadedAccountsEvent::Closed(state.clone())),
+            LoadedOrgsEvent::Call => self.follow_call(cx),
+            LoadedOrgsEvent::HangUpElsewhere(answering) => {
+                for other in self
+                    .states(cx)
+                    .into_iter()
+                    .filter(|other| other != answering)
+                {
+                    other.update(cx, |state, cx| {
+                        if state.call.is_some() {
+                            state.leave_call(cx);
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /// One call at a time across every org of every account: the others refuse a second one,
+    /// and the call windows and call sounds follow the org that holds the call.
+    pub(crate) fn follow_call(&mut self, cx: &mut Context<Self>) {
+        let states = self.states(cx);
+        let holder = states
+            .iter()
+            .find(|state| state.read(cx).call.is_some())
+            .cloned();
+        for state in &states {
+            let elsewhere = holder.as_ref().is_some_and(|holder| holder != state);
+            state.update(cx, |state, _| state.call_elsewhere = elsewhere);
+        }
+        let target =
+            holder.unwrap_or_else(|| self.accounts[self.shown].orgs.read(cx).home().clone());
+        if let Some(center) = crate::views::shell::notification_center(cx) {
+            center.update(cx, |center, cx| center.follow_call(&target, cx));
+        }
+        if let Some(windows) = crate::views::shell::call_windows(cx) {
+            windows.update(cx, |windows, _| windows.follow(&target));
+        }
+        // Deferred: it reads the loaded accounts, which are being updated here.
+        #[cfg(target_os = "macos")]
+        cx.defer(move |cx| crate::mac_terminate::note_calls(&target, cx));
+    }
+}
+
+/// The name and email the account menu shows for an account: its profile once known, else the
+/// email typed at its sign-in prompt.
+pub fn account_label(home: &Entity<AppState>, cx: &App) -> (String, String) {
+    let state = home.read(cx);
+    let email = if state.own_email.is_empty() {
+        app_base::account_context::AccountContext::path(&state.account)
+            .map(|path| app_base::account_context::AccountContext::load(&path))
+            .and_then(|context| context.typed_email().map(str::to_owned))
+            .unwrap_or_default()
+    } else {
+        state.own_email.clone()
+    };
+    let label = state
+        .directory
+        .me
+        .as_ref()
+        .map(|me| me.display_name.clone())
+        .filter(|name| !name.is_empty())
+        .or_else(|| (!email.is_empty()).then(|| email.clone()))
+        .unwrap_or_else(|| app_base::ui_locale::tr("status_menu.new_account"));
+    (label, email)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gpui_kit::{AppContext as _, TestAppContext};
+    use store::Store;
+    use store::account::Account;
+
+    use super::{AccountsSetup, ExitHooks, install};
+    use crate::app_state::{AppHandle, AppState, Mode};
+    use crate::loaded_orgs::GuestSetup;
+
+    #[gpui_kit::test]
+    fn an_added_account_shows_in_place_and_the_first_one_stays_loaded(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mode = Mode {
+            demo: true,
+            ..Mode::default()
+        };
+        let primary = cx.update(|cx| {
+            cx.new(|_| AppState::new(Arc::new(Store::open_in_memory().unwrap()), mode))
+        });
+        let guests = GuestSetup {
+            account: Account::default(),
+            mode,
+            database: None,
+            start_org: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            browser: None,
+            #[cfg(windows)]
+            task_dialog_host: None,
+        };
+        let setup = AccountsSetup {
+            process: Account::default(),
+            demo: true,
+            read_only: false,
+            demo_sync: None,
+            enabled: true,
+            user_input: app_base::user_activity::UserInput::new(),
+            exit: ExitHooks::default(),
+        };
+        let accounts = cx.update(|cx| install(primary.clone(), guests, setup, cx));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(accounts.read(cx).len(), 1);
+            assert!(accounts.read(cx).others(cx).is_empty());
+            accounts.update(cx, |accounts, cx| accounts.add_account(cx));
+        });
+        cx.run_until_parked();
+        let added = cx.update(|cx| {
+            let loaded = accounts.read(cx);
+            assert_eq!(loaded.len(), 2);
+            let added = loaded.shown_state(cx);
+            assert_ne!(added, primary);
+            assert!(added.read(cx).shown && !primary.read(cx).shown);
+            assert_eq!(added.read(cx).account.name(), Some("account-2"));
+            assert_eq!(cx.global::<AppHandle>().0, added);
+            let others = loaded.others(cx);
+            assert_eq!(others.len(), 1);
+            assert_eq!(others[0].home, primary);
+            assert!(!loaded.is_primary(&added, cx) && loaded.is_primary(&primary, cx));
+            assert_eq!(loaded.states(cx).len(), 2);
+            added
+        });
+        cx.update(|cx| {
+            accounts.update(cx, |accounts, cx| accounts.show_account_of(&primary, cx));
+            assert_eq!(accounts.read(cx).shown_state(cx), primary);
+            assert!(primary.read(cx).shown && !added.read(cx).shown);
+            // A toast of the other account brings it back.
+            added.update(cx, |state, cx| state.request_focus(None, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert_eq!(accounts.read(cx).shown_state(cx), added);
+            accounts.update(cx, |accounts, cx| accounts.cancel_added(&added, cx));
+            assert_eq!(accounts.read(cx).len(), 1);
+            assert_eq!(accounts.read(cx).shown_state(cx), primary);
+            assert!(primary.read(cx).shown);
+        });
+    }
+}

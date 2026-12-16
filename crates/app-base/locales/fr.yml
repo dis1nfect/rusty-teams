@@ -1255,6 +1255,8 @@ status_menu:
   view_account: Afficher le compte
   sign_out: "Se déconnecter"
   switch_account: "Changer de compte"
+  add_account: "Ajouter un autre compte"
+  new_account: "Nouveau compte"
   set_status_message: "Définir le message d'état"
   resume_notifications: Reprendre les notifications
   chat_list: Liste des conversations

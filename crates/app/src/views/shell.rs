@@ -37,7 +37,7 @@ use super::shortcuts::{
 use super::shortcuts_dialog::{ShortcutsDialog, ShortcutsDialogEvent};
 use super::sidebar::{SidebarEvent, SidebarTab, SidebarView};
 use super::splash::{self, Phase, Splash, StartupFacts};
-use super::status_menu::{own_status_button, settings_more_button};
+use super::status_menu::{accounts_button, own_status_button, settings_more_button};
 use super::status_message_dialog::{StatusMessageDialog, StatusMessageDialogEvent};
 use super::switcher::{Switcher, SwitcherEvent, candidates_from};
 use super::title_bar::{mode_label, render_title_bar, update_button};
@@ -1586,9 +1586,11 @@ impl Render for AppShell {
             });
         let title_bar = render_title_bar(
             crate::active_appearance::current(cx).app_icon,
+            // An account added in the window has an internal slot name, not one the user chose.
             state
                 .account
                 .name()
+                .filter(|_| state.account == *::store::account::process())
                 .map(|name| SharedString::from(name.to_owned())),
             mode_label(state.mode),
             [
@@ -1597,7 +1599,8 @@ impl Render for AppShell {
                     cx.listener(|this, _, _, cx| this.restart_into_update(cx)),
                 ),
                 Some(settings_more_button(&self.state)),
-                own_status_button(&self.state, state),
+                own_status_button(&self.state, state)
+                    .or_else(|| accounts_button(&self.state, &*cx)),
             ]
             .into_iter()
             .flatten(),
