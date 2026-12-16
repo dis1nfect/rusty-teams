@@ -724,7 +724,9 @@ impl NotificationCenter {
         let paused = state.notifications_paused(chrono::Utc::now());
         Environment {
             chat_in_foreground: selected && self.main_window_active(cx),
-            system_quiet: platform::system_quiet(),
+            // Headless Windows runners report a quiet desktop. Unit tests drive
+            // notification policy independently of the host session.
+            system_quiet: !cfg!(test) && platform::system_quiet(),
             own_do_not_disturb,
             paused,
             own_busy,
