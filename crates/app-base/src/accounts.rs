@@ -97,6 +97,30 @@ impl Accounts {
         }
     }
 
+    /// Signs `name` out: takes it off the list and saves that, then runs `restart`, which
+    /// leaves the sign-out marker and starts the next process. When the save or the restart
+    /// fails, the list is as before, in memory and on disk, so the account can be signed out
+    /// again. A start that finds `name` pending without its marker finishes the sign-out anyway.
+    pub fn sign_out(
+        &mut self,
+        path: &Path,
+        name: &str,
+        restart: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        let before = self.clone();
+        self.remove(name, true);
+        if let Err(error) = self.save(path) {
+            *self = before;
+            return Err(error);
+        }
+        if let Err(error) = restart() {
+            *self = before;
+            let _ = self.save(path);
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub fn show(&mut self, name: Option<&str>) {
         self.shown = name
             .filter(|name| self.list.iter().any(|known| known == name))
@@ -143,6 +167,40 @@ mod tests {
         assert_eq!(accounts.signing_out, vec!["account-2"]);
         accounts.show(Some("account-9"));
         assert!(accounts.shown.is_none());
+    }
+
+    #[test]
+    fn a_failed_sign_out_keeps_the_account_on_the_list() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(super::ACCOUNTS_FILE);
+        let process = Account::default();
+        let mut accounts = Accounts::default();
+        accounts.add("account-2");
+        accounts.show(Some("account-2"));
+        accounts.save(&path).unwrap();
+        let listed = accounts.clone();
+
+        // The marker or the next process could not be made.
+        let failed = accounts.sign_out(&path, "account-2", || {
+            Err(std::io::Error::other("spawn failed"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(accounts, listed);
+        assert_eq!(Accounts::load(&path, &process), listed);
+
+        // The list itself could not be saved: nothing restarts.
+        let mut restarted = false;
+        let unsaved = accounts.sign_out(folder.path(), "account-2", || {
+            restarted = true;
+            Ok(())
+        });
+        assert!(unsaved.is_err() && !restarted);
+        assert_eq!(accounts, listed);
+
+        accounts.sign_out(&path, "account-2", || Ok(())).unwrap();
+        let reloaded = Accounts::load(&path, &process);
+        assert!(reloaded.list.is_empty() && reloaded.shown.is_none());
+        assert_eq!(reloaded.signing_out, vec!["account-2"]);
     }
 
     #[test]

@@ -269,8 +269,21 @@ impl ToastStack {
     }
 
     pub fn push(&mut self, incoming: &Incoming, now: Instant) -> PushOutcome {
+        self.push_where(incoming, now, |_| true)
+    }
+
+    /// Like [`ToastStack::push`], but bundles only into a toast `same_origin` accepts: the same
+    /// chat in another account or org gets a toast of its own.
+    pub fn push_where(
+        &mut self,
+        incoming: &Incoming,
+        now: Instant,
+        same_origin: impl Fn(&ToastModel) -> bool,
+    ) -> PushOutcome {
         if let Some(existing) = self.toasts.iter_mut().find(|toast| {
-            toast.takes_new_messages() && toast.conversation_id == incoming.conversation_id
+            toast.takes_new_messages()
+                && toast.conversation_id == incoming.conversation_id
+                && same_origin(toast)
         }) {
             let became_mention = incoming.mentions_me && !existing.mentions_me;
             existing.count += 1;
@@ -451,8 +464,19 @@ impl ToastStack {
     }
 
     pub fn remove_conversation(&mut self, conversation_id: &str) -> Vec<u64> {
-        let matches =
-            |toast: &ToastModel| toast.agent.is_none() && toast.conversation_id == conversation_id;
+        self.remove_conversation_where(conversation_id, |_| true)
+    }
+
+    /// Like [`ToastStack::remove_conversation`], for the toasts `origin` accepts only: reading a
+    /// chat in one account leaves the same chat's toasts of another account.
+    pub fn remove_conversation_where(
+        &mut self,
+        conversation_id: &str,
+        origin: impl Fn(&ToastModel) -> bool,
+    ) -> Vec<u64> {
+        let matches = |toast: &ToastModel| {
+            toast.agent.is_none() && toast.conversation_id == conversation_id && origin(toast)
+        };
         let ids: Vec<u64> = self
             .toasts
             .iter()

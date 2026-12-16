@@ -132,36 +132,47 @@ fn start(target: Entity<AppState>, state: Entity<AppState>, cx: &mut App) {
 }
 
 fn restart(state: &Entity<AppState>, cx: &mut App) {
-    // An added account leaves the account list; the next start removes its files (ADR 0043).
-    let added = crate::loaded_accounts::handle(cx).is_some_and(|accounts| {
-        accounts.update(cx, |accounts, cx| accounts.forget_for_sign_out(state, cx))
-    });
-    if added {
-        app_base::diagnostics::record("sign-out: an added account leaves this device");
-    }
-    let result = marker_path(&state.read(cx).account)
-        .ok_or_else(|| std::io::Error::other("no data folder"))
-        .and_then(|marker| {
-            if let Some(parent) = marker.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            std::fs::write(&marker, b"")?;
-            let spawned = std::env::current_exe().and_then(|exe| {
-                std::process::Command::new(exe)
-                    .args(app_base::start_flags::current_restart_arguments())
-                    .env(
-                        app_base::updater::RELAUNCH_ENV,
-                        std::process::id().to_string(),
-                    )
-                    .spawn()
-            });
-            // Without the new process nobody would finish the sign-out, and the next manual
-            // start would remove the account unasked: take the marker back.
-            if spawned.is_err() {
-                let _ = std::fs::remove_file(&marker);
-            }
-            spawned.map(|_| ())
-        });
+    let marker = marker_path(&state.read(cx).account);
+    let leave_marker_and_restart = move || {
+        marker
+            .ok_or_else(|| std::io::Error::other("no data folder"))
+            .and_then(|marker| {
+                if let Some(parent) = marker.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&marker, b"")?;
+                let spawned = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .args(app_base::start_flags::current_restart_arguments())
+                        .env(
+                            app_base::updater::RELAUNCH_ENV,
+                            std::process::id().to_string(),
+                        )
+                        .spawn()
+                });
+                // Without the new process nobody would finish the sign-out, and the next manual
+                // start would remove the account unasked: take the marker back.
+                if spawned.is_err() {
+                    let _ = std::fs::remove_file(&marker);
+                }
+                spawned.map(|_| ())
+            })
+    };
+    // An added account leaves the account list first, and stays on it when the restart fails;
+    // the next start removes its files (ADR 0043).
+    let accounts = crate::loaded_accounts::handle(cx);
+    let added = accounts
+        .as_ref()
+        .and_then(|accounts| accounts.read(cx).added_name(state, cx));
+    let result = match (accounts, added) {
+        (Some(accounts), Some(name)) => {
+            app_base::diagnostics::record("sign-out: an added account leaves this device");
+            accounts.update(cx, |accounts, _| {
+                accounts.sign_out_added(&name, leave_marker_and_restart)
+            })
+        }
+        _ => leave_marker_and_restart(),
+    };
     match result {
         Ok(()) => cx.quit(),
         Err(error) => {
@@ -185,6 +196,11 @@ pub fn mark_pending(account: &Account) {
     if let Err(error) = written {
         app_base::diagnostics::record(format!("sign-out: marker not written: {error}"));
     }
+}
+
+/// Whether `account`'s sign-out marker is in its data folder.
+pub fn is_pending(account: &Account) -> bool {
+    marker_path(account).is_some_and(|marker| marker.exists())
 }
 
 fn marker_path(account: &Account) -> Option<PathBuf> {

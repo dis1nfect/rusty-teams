@@ -69,7 +69,8 @@ impl ColdStartEmailPrompt {
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
-        if self.checking {
+        // While the restart waits for a call, leaving is still possible and keeps the call.
+        if self.checking && !self.app.read(cx).relaunch_waits_for_call() {
             return;
         }
         let app = self.app.clone();
@@ -97,10 +98,11 @@ impl ColdStartEmailPrompt {
 impl Render for ColdStartEmailPrompt {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let checking = self.checking;
+        let waiting = self.app.read(cx).relaunch_waits_for_call();
         let cancel = self.added_account(cx).map(|_| {
             Button::new("cold-start-email-cancel")
                 .label(tr("common.cancel"))
-                .disabled(checking)
+                .disabled(checking && !waiting)
                 .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
         });
         let app_icon = crate::active_appearance::current(cx).app_icon;
@@ -140,7 +142,9 @@ impl Render for ColdStartEmailPrompt {
                 h_flex().gap(px(8.)).children(cancel).child(
                     Button::new("cold-start-email-submit")
                         .primary()
-                        .label(if checking {
+                        .label(if waiting {
+                            tr("auth.email_prompt.waiting_for_call")
+                        } else if checking {
                             tr("auth.email_prompt.checking")
                         } else {
                             tr("auth.email_prompt.continue")

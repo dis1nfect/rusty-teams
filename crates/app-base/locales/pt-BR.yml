@@ -30,6 +30,7 @@ common:
   open: Abrir
   quit: Encerrar
 notice:
+  restart_after_call: "O Rusty Teams será reiniciado para adicionar a conta quando a chamada terminar."
   generic_detail: "Algo deu errado: %{detail}"
   refused_org_no_sign_in: "%{name} solicita um login que o Rusty Teams ainda não consegue exibir aqui, então sua organização inicial está aberta"
   refused_org: "O login em %{name} não foi concluído, então sua organização inicial está aberta. Mude para %{name} novamente para tentar de novo."
@@ -720,6 +721,7 @@ auth:
     last_synced: "Última sincronização %{time}"
     sign_in_page: "Página de login: %{host}"
   email_prompt:
+    waiting_for_call: "Aguardando o fim da chamada…"
     title: Entrar no Teams
     hint: Digite seu e-mail para que o app diferencie uma conta corporativa ou de estudante de uma conta pessoal.
     placeholder: Endereço de e-mail

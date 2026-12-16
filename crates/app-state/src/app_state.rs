@@ -162,6 +162,8 @@ pub struct AppState {
     /// One relaunch per session: the sync and realtime loops can both ask for one before
     /// `cx.quit()` runs, and two children would race for the same WebView2 profile.
     relaunching: bool,
+    /// A restart waits for the call that another account holds (ADR 0043): why it restarts.
+    relaunch_after_call: Option<&'static str>,
     pub store: Arc<Store>,
     pub engine: Option<Arc<Engine>>,
     /// Personal Teams Free page-fetch session (ADR 0031); set once personal sync connects.
@@ -427,6 +429,7 @@ impl AppState {
             #[cfg(windows)]
             task_dialog_host: None,
             relaunching: false,
+            relaunch_after_call: None,
             store,
             engine: None,
             personal_session: None,
@@ -2149,7 +2152,7 @@ impl AppState {
                 app_base::account_context::adopt_work(&self.account, email.to_owned());
             }
         }
-        self.relaunch_process(cx, "cold start email");
+        self.relaunch_without_call(cx, "cold start email");
     }
 }
 
@@ -2158,7 +2161,7 @@ impl AppState {
         if std::mem::replace(&mut self.relaunching, true) {
             return;
         }
-        self.relaunch_process(cx, reason);
+        self.relaunch_without_call(cx, reason);
     }
 
     /// «Switch account» (banner/settings action): clears the persisted context and relaunches
@@ -2166,14 +2169,54 @@ impl AppState {
     pub fn switch_account(&mut self, cx: &mut Context<Self>) {
         app_base::diagnostics::record("connection: switching account, back to the email prompt");
         app_base::account_context::clear_and_skip_profile_detection(&self.account);
-        self.relaunch_process(cx, "switch account");
+        self.relaunch_without_call(cx, "switch account");
     }
 
     /// Stops the managed browser, then re-execs this binary. The next process reads whatever
     /// [`app_base::account_context::AccountContext`] is on disk now (already updated by the
     /// caller before this runs). Argv keeps only the account flag instead of threading the
     /// target context through it.
-    fn relaunch_process(&self, cx: &mut Context<Self>, reason: &'static str) {
+    /// Restarts now, or once no account holds a call: the restart ends every account's call,
+    /// also one in an account the window does not show (ADR 0043).
+    fn relaunch_without_call(&mut self, cx: &mut Context<Self>, reason: &'static str) {
+        if self.call.is_some() || self.call_elsewhere {
+            app_base::diagnostics::record(format!("{reason}: the restart waits for the call"));
+            if self.relaunch_after_call.replace(reason).is_none() {
+                self.raise_notice(
+                    app_base::ui_locale::tr("notice.restart_after_call"),
+                    None,
+                    cx,
+                );
+            }
+            cx.notify();
+            return;
+        }
+        self.relaunch_process(cx, reason);
+    }
+
+    /// Whether a restart waits for a call to end.
+    pub fn relaunch_waits_for_call(&self) -> bool {
+        self.relaunch_after_call.is_some()
+    }
+
+    /// Set by the window for the call another loaded org or account holds. A restart that waited
+    /// for that call happens once it ended.
+    pub fn set_call_elsewhere(&mut self, elsewhere: bool, cx: &mut Context<Self>) {
+        self.call_elsewhere = elsewhere;
+        if !elsewhere
+            && self.call.is_none()
+            && let Some(reason) = self.relaunch_after_call.take()
+        {
+            self.relaunch_process(cx, reason);
+        }
+    }
+
+    fn relaunch_process(&mut self, cx: &mut Context<Self>, reason: &'static str) {
+        // Tests never start a second copy of the test binary.
+        if cfg!(test) {
+            self.relaunching = true;
+            return;
+        }
         let Ok(executable) = std::env::current_exe() else {
             return;
         };
@@ -2308,6 +2351,37 @@ mod tests {
     use crate::backend::BackendEvent;
     use crate::data::Person;
     use store::Sidebar;
+
+    /// Adding an account restarts the app; a call any account holds keeps it waiting, whether
+    /// the call was there before the email or started while its lookup ran (ADR 0043).
+    #[gpui_kit::test]
+    fn a_restart_waits_for_the_call_another_account_holds(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let app = cx.update(|cx| cx.new(|_| AppState::new(store, Mode::default())));
+        cx.update(|cx| {
+            app.update(cx, |state, cx| {
+                state.set_call_elsewhere(true, cx);
+                state.relaunch_without_call(cx, "test");
+                assert!(state.relaunch_waits_for_call());
+                assert!(!state.relaunching);
+                // Still a call somewhere: still waiting.
+                state.set_call_elsewhere(true, cx);
+                assert!(!state.relaunching);
+                state.set_call_elsewhere(false, cx);
+                assert!(!state.relaunch_waits_for_call());
+                assert!(state.relaunching);
+            });
+        });
+        let store = Arc::new(Store::open_in_memory().unwrap());
+        let free = cx.update(|cx| cx.new(|_| AppState::new(store, Mode::default())));
+        cx.update(|cx| {
+            free.update(cx, |state, cx| {
+                state.relaunch_without_call(cx, "test");
+                assert!(state.relaunching && !state.relaunch_waits_for_call());
+            });
+        });
+    }
 
     /// Rows saved by a lookup that could not find pictures must not hide them for good.
     #[gpui_kit::test]
