@@ -754,6 +754,8 @@ status_menu:
   remote: Zdalnie
   clear_work_location: Wyczyść miejsce pracy
   switch_account: Przełącz konto
+  add_account: "Dodaj inne konto"
+  new_account: "Nowe konto"
 sidebar:
   pinned: Przypięte
   quick_views: Szybkie widoki

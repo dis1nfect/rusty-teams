@@ -43,6 +43,8 @@ const SIGN_IN_ICON_SIZE: f32 = 14.;
 const SIGN_IN_BADGE_SIZE: f32 = 14.;
 const SIGN_IN_BADGE_ICON_SIZE: f32 = 10.;
 const ORG_SIGN_IN_TAG: &str = "shell/title-bar/own-status/org-sign-in";
+pub(crate) const ACCOUNTS_TAG: &str = "shell/title-bar/accounts";
+const ACCOUNT_AVATAR_SIZE: f32 = 24.;
 
 /// The warning sign Teams puts on an org that needs the user to sign in again, with its tooltip.
 fn sign_in_sign(id: &'static str) -> Stateful<Div> {
@@ -273,7 +275,8 @@ fn status_menu(
             header(&header_context, cx)
         }))
         .separator();
-    org_items(popup, &context.app, cx)
+    let popup = org_items(popup, &context.app, cx);
+    account_items(popup, cx)
         .submenu_with_icon(
             Some(status_icon(context.summary.presence)),
             row_label,
@@ -341,6 +344,109 @@ fn org_items(popup: PopupMenu, app: &Entity<AppState>, cx: &mut Context<PopupMen
             )
         })
         .separator()
+}
+
+/// The other accounts, each with its count of unread chats, then "Add another account", as in
+/// the account menu of new Teams (ADR 0043). Picking an account shows it in place.
+fn account_items(popup: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
+    let Some(accounts) = crate::loaded_accounts::handle(cx) else {
+        return popup;
+    };
+    let (others, can_add) = {
+        let loaded = accounts.read(cx);
+        (loaded.others(cx), loaded.can_add())
+    };
+    if others.is_empty() && !can_add {
+        return popup;
+    }
+    let popup = others.into_iter().fold(popup, |popup, other| {
+        let accounts = accounts.clone();
+        let home = other.home.clone();
+        popup.item(
+            PopupMenuItem::element(move |_, cx| account_row(&other, cx)).on_click(
+                move |_, _, cx| {
+                    accounts.update(cx, |accounts, cx| accounts.show_account_of(&home, cx));
+                },
+            ),
+        )
+    });
+    let popup = if can_add {
+        popup.item(
+            PopupMenuItem::new(tr("status_menu.add_account"))
+                .icon(menu_icon(IconName::Plus))
+                .on_click(move |_, _, cx| {
+                    accounts.update(cx, |accounts, cx| accounts.add_account(cx));
+                }),
+        )
+    } else {
+        popup
+    };
+    popup.separator()
+}
+
+fn account_row(other: &crate::loaded_accounts::OtherAccount, cx: &App) -> Div {
+    let state = other.home.read(cx);
+    let user_id = state.directory.me.as_ref().map(|me| me.user_id.clone());
+    let avatar = person_avatar(
+        &state.directory,
+        user_id.as_deref(),
+        &other.label,
+        ACCOUNT_AVATAR_SIZE,
+    );
+    let email = (!other.email.is_empty() && other.email != other.label).then(|| {
+        div()
+            .w_full()
+            .truncate()
+            .text_size(px(12.))
+            .text_color(theme::text_muted())
+            .child(other.email.clone())
+    });
+    h_flex()
+        .w_full()
+        .gap(px(8.))
+        .items_center()
+        .child(avatar)
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(div().w_full().truncate().child(other.label.clone()))
+                .children(email),
+        )
+        .when(other.unread > 0, |row| {
+            row.child(count_badge(
+                other.unread.min(u32::MAX as usize) as u32,
+                false,
+            ))
+        })
+}
+
+/// The title-bar button while the shown account has no profile yet (its sign-in or the email
+/// prompt of an added account): the other accounts stay one click away.
+pub fn accounts_button(app: &Entity<AppState>, cx: &App) -> Option<AnyElement> {
+    let accounts = crate::loaded_accounts::handle(cx)?;
+    if accounts.read(cx).len() < 2 {
+        return None;
+    }
+    let (label, _) = crate::loaded_accounts::account_label(app, cx);
+    let avatar = person_avatar(&app.read(cx).directory, None, &label, TITLE_AVATAR_SIZE);
+    Some(
+        div()
+            .debug_selector(|| ACCOUNTS_TAG.into())
+            .flex_none()
+            .child(
+                Button::new("title-accounts")
+                    .ghost()
+                    .p_0()
+                    .size(px(OWN_STATUS_BUTTON_SIZE))
+                    .rounded_full()
+                    .child(div().p(px(PRESENCE_OVERHANG)).child(avatar))
+                    .dropdown_menu_with_anchor(Anchor::TopRight, move |popup, _, cx| {
+                        account_items(popup.min_w(px(MENU_WIDTH)), cx)
+                    }),
+            )
+            .into_any_element(),
+    )
 }
 
 fn pause_item(

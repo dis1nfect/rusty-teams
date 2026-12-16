@@ -93,16 +93,20 @@ impl AccountSession {
         // profile. Start without OS single sign-on and drop that profile once, so Microsoft's
         // account picker shows instead of the same silent sign-in (issue #350). The personal path
         // keeps both: there the personal account is the point.
+        // An added work account (ADR 0043) never signs in as the Windows account: that is
+        // the account the first one already holds, so Microsoft's account picker shows instead.
         #[cfg(windows)]
         let os_sso = arguments.demo
             || context == TeamsContext::Personal
-            || !app_base::account_context::os_sso_refused(&account);
+            || (!app_base::account_context::os_sso_refused(&account)
+                && account == *store::account::process());
         #[cfg(windows)]
         if !arguments.demo
             && arguments.database.is_none()
             && arguments.endpoint.is_none()
             && !os_sso
             && context == TeamsContext::Work
+            && account == *store::account::process()
             && !app_base::account_context::os_sso_profile_dropped(&account)
         {
             drop_work_profile(&account);
@@ -115,8 +119,9 @@ impl AccountSession {
             needs_email_prompt,
             demo_downloads: true,
         };
+        // The inline video player is set up once for the process, by its own account.
         #[cfg(windows)]
-        if arguments.demo {
+        if arguments.demo && account == *store::account::process() {
             crate::inline_video::configure(
                 std::env::temp_dir().join(&*account.scoped(DEMO_WEBVIEW_FOLDER)),
                 true,
@@ -239,7 +244,9 @@ impl AccountSession {
                 Some(directory) => directory.join(webview_folder),
                 None => data_path(&self.account, webview_folder),
             };
-            crate::inline_video::configure(user_data_folder.clone(), self.os_sso);
+            if self.account == *store::account::process() {
+                crate::inline_video::configure(user_data_folder.clone(), self.os_sso);
+            }
             let transport = webview::start(webview::HostConfig {
                 user_data_folder,
                 os_sso: self.os_sso,

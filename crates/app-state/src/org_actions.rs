@@ -11,6 +11,9 @@ pub enum OrgRequest {
         org: Org,
         open_conversation: Option<String>,
     },
+    /// Show this state's org and account in the window, then open `open_conversation`: a toast
+    /// of another loaded org or account was clicked.
+    Focus { open_conversation: Option<String> },
     /// Go back to the home org, stop the refused guest org and say so.
     Refused(String),
     /// An org answers a ring: the call another org holds ends first, as an answer ends the
@@ -81,6 +84,14 @@ impl AppState {
         }
         cx.emit(AppEvent::Org(OrgRequest::Show {
             org: org.clone(),
+            open_conversation: open_conversation.map(str::to_owned),
+        }));
+    }
+
+    /// Shows this state in the window, whichever org and account it belongs to, and opens
+    /// `open_conversation` there.
+    pub fn request_focus(&mut self, open_conversation: Option<&str>, cx: &mut Context<Self>) {
+        cx.emit(AppEvent::Org(OrgRequest::Focus {
             open_conversation: open_conversation.map(str::to_owned),
         }));
     }
