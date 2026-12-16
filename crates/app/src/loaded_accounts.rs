@@ -423,6 +423,7 @@ impl LoadedAccounts {
             }
             self.registry.remove(name, true);
         }
+        state.update(cx, |state, _| state.cancel_email_restart());
         if self.shown == index {
             self.show_index(0, None, cx);
         }
@@ -455,8 +456,7 @@ impl LoadedAccounts {
         )
     }
 
-    /// Signs the added account `name` out: off the list, then `restart`. A failure keeps it on
-    /// the list, on disk too, so it can be signed out again.
+    /// Stage the registry change and publish it once the restart commits the marker.
     pub fn sign_out_added(
         &mut self,
         name: &str,
@@ -750,7 +750,7 @@ mod tests {
                     .org_unread
                     .entry(GUEST_ORG.to_owned())
                     .or_default()
-                    .insert("19:guest-chat@thread.v2".to_owned());
+                    .insert("19:demo-host-fab1@thread.v2".to_owned());
             })
         });
         assert_eq!(others_unread(&accounts, cx), 1);
@@ -769,9 +769,16 @@ mod tests {
                 .find(|state| state.read(cx).org().map(|org| org.id.as_str()) == Some(GUEST_ORG))
                 .expect("the guest org is loaded")
                 .clone();
+            // Demo opens the project chat. Mark the same watched direct chat unread.
+            guest_state.update(cx, |state, _| {
+                for chat in &mut state.sidebar.chats {
+                    chat.unread = chat.id == "19:demo-host-fab1@thread.v2";
+                }
+            });
             crate::notify::unread_conversation_ids(&guest_state.read(cx).sidebar).len()
         });
-        assert_eq!(others_unread(&accounts, cx), opened);
+        assert_eq!(opened, 1);
+        assert_eq!(others_unread(&accounts, cx), 1);
 
         cx.update(|cx| {
             accounts.update(cx, |accounts, cx| accounts.show_account_of(&primary, cx));
@@ -818,17 +825,25 @@ mod tests {
         });
         let accounts = cx.update(|cx| install(primary.clone(), guests(), setup(), cx));
         cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    crate::loaded_orgs::MainRoot::new(
-                        None,
-                        crate::views::shell::Startup::default(),
-                        window,
-                        cx,
-                    )
-                })
-            })
-            .expect("open the main window");
+            crate::main_window::install(
+                |cx| {
+                    let (handle, _) =
+                        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                            cx.new(|cx| {
+                                crate::loaded_orgs::MainRoot::new(
+                                    None,
+                                    crate::views::shell::Startup::default(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                        })
+                        .expect("open the main window");
+                    Some(handle.into())
+                },
+                cx,
+            )
+            .unwrap();
         });
         cx.run_until_parked();
         let center = cx.update(|cx| crate::views::shell::notification_center(cx).expect("center"));
@@ -855,26 +870,64 @@ mod tests {
         let shown = cx.update(|cx| accounts.read(cx).shown_state(cx));
         assert_ne!(shown, added);
 
-        // An urgent message for the account behind the window, while the shown one has the
-        // same chat open.
         let sent_at = chrono::Utc::now();
+        const REPLY_CHAT: &str = "19:reply@thread.v2";
+        const READ_CHAT: &str = "19:read@thread.v2";
         cx.update(|cx| {
-            center.update(cx, |center, cx| {
-                center.receive_urgent_for_test(&added, SHARED_CHAT, sent_at, cx)
-            });
+            for app in [&shown, &added] {
+                app.update(cx, |state, cx| {
+                    let chats = [SHARED_CHAT, REPLY_CHAT, READ_CHAT].map(|id| store::ChatRecord {
+                        id: id.to_owned(),
+                        kind: "group".into(),
+                        title: "Shared chat".into(),
+                        last_message_at: Some(sent_at),
+                        unread: true,
+                        ..Default::default()
+                    });
+                    state.store.upsert_chats(&chats).unwrap();
+                    state.reload_sidebar(cx);
+                });
+            }
+            // Two accounts can have opposite presence while the same window is shown.
+            for dnd in [&shown, &added] {
+                for app in [&shown, &added] {
+                    app.update(cx, |state, _| {
+                        use crate::data::PresenceKind;
+                        let me = state.directory.me.as_ref().unwrap().user_id.clone();
+                        state.directory.set_presence(
+                            &me,
+                            if app == dnd {
+                                PresenceKind::DoNotDisturb
+                            } else {
+                                PresenceKind::Available
+                            },
+                        );
+                    });
+                    center.update(cx, |center, cx| {
+                        assert_eq!(center.source_dnd(app, cx), app == dnd)
+                    });
+                }
+            }
             shown.update(cx, |state, cx| {
-                state.select(Selection::Chat(SHARED_CHAT.to_owned()), cx)
+                state.select(Selection::Chat(SHARED_CHAT.into()), cx)
             });
         });
         cx.run_until_parked();
+        let original = cx.update(|cx| {
+            center.update(cx, |center, cx| {
+                center.receive_urgent_for_test(&added, SHARED_CHAT, sent_at, cx);
+                let toasts = center.toasts_of(SHARED_CHAT);
+                assert_eq!(toasts.len(), 1);
+                assert_eq!(toasts[0].1.as_ref(), Some(&added));
+                assert!(center.has_mention(&added, SHARED_CHAT, cx));
+                toasts[0].0
+            })
+        });
+        cx.update(|cx| shown.update(cx, |_, cx| cx.emit(crate::app_state::AppEvent::Selection)));
+        cx.run_until_parked();
         cx.update(|cx| {
-            let toasts = center.read(cx).toasts_of(SHARED_CHAT);
-            assert_eq!(
-                toasts.len(),
-                1,
-                "opening the chat elsewhere keeps the toast"
-            );
-            assert_eq!(toasts[0].1.as_ref(), Some(&added));
+            assert!(center.read(cx).has_mention(&added, SHARED_CHAT, cx));
+            assert_eq!(center.read(cx).toasts_of(SHARED_CHAT)[0].0, original);
         });
 
         // Two minutes later the repeat, its reply and its mark-as-read stay with that account.
@@ -886,13 +939,62 @@ mod tests {
             let toasts = center.toasts_of(SHARED_CHAT);
             assert_eq!(toasts.len(), 1);
             assert_eq!(toasts[0].1.as_ref(), Some(&added));
+            assert_ne!(toasts[0].0, original);
             assert_eq!(center.target_of(toasts[0].0), added);
             toasts[0].0
         });
 
-        // Its click shows that account.
-        cx.update(|cx| center.update(cx, |center, cx| center.activate(repeat, cx)));
+        // Close the window into the tray. The replacement root must receive the chat.
+        let window = cx.update(|cx| {
+            let window = crate::main_window::current(cx).unwrap();
+            crate::main_window::hide(cx);
+            window
+        });
         cx.run_until_parked();
-        cx.update(|cx| assert_eq!(accounts.read(cx).shown_state(cx), added));
+        cx.update(|cx| {
+            crate::main_window::note_closed(window.window_id(), cx);
+            assert!(crate::main_window::is_hidden(cx));
+            center.update(cx, |center, cx| center.activate(repeat, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(!crate::main_window::is_hidden(cx));
+            assert_eq!(accounts.read(cx).shown_state(cx), added);
+            assert_eq!(
+                added.read(cx).selection,
+                Some(Selection::Chat(SHARED_CHAT.into()))
+            );
+
+            center.update(cx, |center, cx| {
+                for chat in [READ_CHAT, REPLY_CHAT] {
+                    center.receive_urgent_for_test(&added, chat, sent_at, cx);
+                    center.receive_urgent_for_test(&shown, chat, sent_at, cx);
+                    let toasts = center.toasts_of(chat);
+                    assert_eq!(toasts.len(), 2);
+                    let id = toasts
+                        .iter()
+                        .find(|(_, app)| app.as_ref() == Some(&shown))
+                        .unwrap()
+                        .0;
+                    if chat == READ_CHAT {
+                        center.mark_read(id, cx);
+                    } else {
+                        center.submit_reply(id, "Demo reply".into(), cx);
+                    }
+                }
+            });
+        });
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(2));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            for chat in [READ_CHAT, REPLY_CHAT] {
+                assert!(!shown.read(cx).store.chat(chat).unwrap().unwrap().unread);
+                assert!(added.read(cx).store.chat(chat).unwrap().unwrap().unread);
+                assert!(center.read(cx).has_mention(&added, chat, cx));
+                assert!(!center.read(cx).has_mention(&shown, chat, cx));
+            }
+        });
     }
 }

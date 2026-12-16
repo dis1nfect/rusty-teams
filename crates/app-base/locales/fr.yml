@@ -37,7 +37,7 @@ common:
   search: "Rechercher"
   unknown: "Inconnu"
 notice:
-  restart_after_call: "Rusty Teams redémarre pour ajouter le compte une fois l'appel terminé."
+  restart_after_call: "Rusty Teams redémarrera à la fin de l’appel."
   generic_detail: "Un problème est survenu : %{detail}"
   refused_org_no_sign_in: "%{name} demande une connexion que Rusty Teams ne peut pas encore afficher ici, votre organisation d'accueil est donc ouverte"
   refused_org: "La connexion à %{name} ne s'est pas terminée, votre organisation d'accueil est donc ouverte. Repassez sur %{name} pour réessayer."

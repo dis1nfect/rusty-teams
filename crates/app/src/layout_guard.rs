@@ -1526,7 +1526,13 @@ mod frames {
         // process-wide language to German, whose label is wider; hold the language on English.
         let _locale = crate::i18n::locale_test_lock();
         app_base::ui_locale::apply_locale("en");
-        let (handle, _) = mount(cx);
+        let (handle, _) = mount_prepared(cx, false, |state, cx| {
+            state.update(cx, |state, _| {
+                for org in &mut state.orgs.list {
+                    org.name = "Demo organization with a long name that needs truncation".into();
+                }
+            });
+        });
         let mut visual = VisualTestContext::from_window(handle, cx);
         let shell = visual.update(|window, cx| {
             window
@@ -1541,12 +1547,20 @@ mod frames {
             })
         });
         let mut found = Vec::new();
-        for (width, height, centered) in TITLE_SEARCH_SIZES {
+        for (width, height, centered) in TITLE_SEARCH_SIZES
+            .into_iter()
+            .chain([(899., 640., false), (900., 640., false)])
+        {
             visual.simulate_resize(size(px(width), px(height)));
             collect(&mut visual, Some(TITLE_SEARCH));
             let search = visual
                 .debug_bounds(TITLE_SEARCH)
                 .expect("title search rendered");
+            let org = visual.debug_bounds("shell/title-bar/own-status/org-name");
+            assert_eq!(org.is_some(), width >= 900., "org visibility at {width}");
+            if let Some(org) = org {
+                assert!(!overlaps(search, org), "search overlaps the org at {width}");
+            }
             let search_center = f32::from(search.center().x);
             eprintln!(
                 "title search @{width}x{height}: {} center {search_center:.1}, window center {:.1}",

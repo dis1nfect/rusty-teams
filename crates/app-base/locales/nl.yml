@@ -29,7 +29,7 @@ common:
   open: Openen
   quit: Afsluiten
 notice:
-  restart_after_call: "Rusty Teams start opnieuw om het account toe te voegen zodra het gesprek is beëindigd."
+  restart_after_call: "Rusty Teams start opnieuw zodra het gesprek is beëindigd."
   generic_detail: "Er is iets misgegaan: %{detail}"
   refused_org_no_sign_in: "%{name} vraagt een aanmelding die Rusty Teams hier nog niet kan tonen, daarom is je thuisorganisatie geopend"
   refused_org: "Aanmelden bij %{name} is niet afgerond, daarom is je thuisorganisatie geopend. Schakel opnieuw naar %{name} om het nog eens te proberen."
@@ -676,6 +676,8 @@ agents:
     open_chat: Chat openen
     review: Bekijken
 auth:
+  email_prompt:
+    waiting_for_call: "Wachten tot het gesprek is afgelopen…"
   sign_in: Aanmelden
   splash:
     starting: Rusty Teams starten
