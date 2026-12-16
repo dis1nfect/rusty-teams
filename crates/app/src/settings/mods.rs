@@ -17,7 +17,10 @@ fn parts(found: &app_base::mods::Mod) -> String {
     if found.theme.is_some() {
         parts.push(tr("settings.mods.theme"));
     }
-    if found.notification_sound.is_some() || found.urgent_sound.is_some() {
+    if found.notification_sound.is_some()
+        || found.urgent_sound.is_some()
+        || !found.call_sounds.is_empty()
+    {
         parts.push(tr("settings.mods.sounds"));
     }
     if found.chat_background.is_some() {
