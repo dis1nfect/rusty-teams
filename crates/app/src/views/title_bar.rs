@@ -147,7 +147,14 @@ fn search_span(window_width: f32, leading_end: f32, trailing_start: f32) -> Opti
     }
     let center = window_width / 2.;
     let centered_width = (2. * (center - start).min(end - center)).min(SEARCH_WIDTH);
-    let width = centered_width.max(SEARCH_MIN_WIDTH).min(room);
+    // A wide window can still have bulky trailing controls, such as Windows'
+    // caption buttons, an update, and a long organization name.
+    let minimum = if window_width >= super::status_menu::ORG_NAME_MIN_WINDOW_WIDTH {
+        SEARCH_MIN_VISIBLE_WIDTH
+    } else {
+        SEARCH_MIN_WIDTH
+    };
+    let width = centered_width.max(minimum).min(room);
     let left = (center - width / 2.).clamp(start, end - width);
     Some(SearchSpan { left, width })
 }
@@ -437,6 +444,13 @@ mod tests {
     fn search_stays_centered_while_it_fits() {
         let span = search_span(1280., 200., 1080.).expect("visible");
         assert_eq!(span.width, SEARCH_WIDTH);
+        assert_eq!(span.left + span.width / 2., 640.);
+    }
+
+    #[test]
+    fn wide_search_stays_centered_with_large_trailing_controls() {
+        let span = search_span(1280., 200., 705.).expect("visible");
+        assert_eq!(span.width, 114.);
         assert_eq!(span.left + span.width / 2., 640.);
     }
 

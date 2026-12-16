@@ -59,6 +59,21 @@ mod tests {
     use super::DesktopHistory;
 
     #[test]
+    fn withdrawing_a_shared_chat_leaves_the_other_accounts_banner() {
+        let mut history = DesktopHistory::default();
+        history.published("a/home/chat", true);
+        history.published("b/home/chat", true);
+        assert_eq!(
+            history.read_since(&HashSet::from(["b/home/chat"]), &HashSet::new()),
+            ["conversation:a/home/chat"]
+        );
+        assert_eq!(
+            history.read_since(&HashSet::new(), &HashSet::new()),
+            ["conversation:b/home/chat"]
+        );
+    }
+
+    #[test]
     fn a_read_conversation_is_withdrawn_once() {
         let mut history = DesktopHistory::default();
         history.published("a", true);

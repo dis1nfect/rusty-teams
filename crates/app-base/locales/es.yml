@@ -29,7 +29,7 @@ common:
   open: Abrir
   quit: Salir
 notice:
-  restart_after_call: "Rusty Teams se reiniciará para agregar la cuenta cuando termine la llamada."
+  restart_after_call: "Rusty Teams se reiniciará cuando termine la llamada."
   generic_detail: "Algo ha ido mal: %{detail}"
   refused_org_no_sign_in: "%{name} pide un inicio de sesión que Rusty Teams aún no puede mostrar aquí, así que tu organización principal está abierta"
   refused_org: "El inicio de sesión en %{name} no ha terminado, así que tu organización principal está abierta. Cambia otra vez a %{name} para reintentarlo."
@@ -676,6 +676,8 @@ agents:
     open_chat: Abrir chat
     review: Revisar
 auth:
+  email_prompt:
+    waiting_for_call: "Esperando a que termine la llamada…"
   sign_in: Iniciar sesión
   splash:
     starting: Iniciando Rusty Teams
@@ -821,3 +823,10 @@ regional:
     pl: Polonia
     se: Suecia
     us: Estados Unidos
+other_activity:
+  title: "Actividad en otras cuentas y organizaciones"
+  unread: "No leídos"
+  channels: "Canales"
+  chats: "Chats"
+  empty: "No encontramos ningún resultado."
+  new_messages: "Mensajes nuevos"

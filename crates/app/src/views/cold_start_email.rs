@@ -24,7 +24,7 @@ const GAP: f32 = 12.;
 pub struct ColdStartEmailPrompt {
     app: Entity<AppState>,
     input: Entity<InputState>,
-    checking: bool,
+    _app_subscription: Subscription,
     _subscription: Subscription,
 }
 
@@ -35,9 +35,9 @@ impl ColdStartEmailPrompt {
         input.update(cx, |state, cx| state.focus(window, cx));
         let subscription = cx.subscribe_in(&input, window, Self::on_input_event);
         ColdStartEmailPrompt {
+            _app_subscription: cx.observe(&app, |_, _, cx| cx.notify()),
             app,
             input,
-            checking: false,
             _subscription: subscription,
         }
     }
@@ -70,7 +70,7 @@ impl ColdStartEmailPrompt {
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
         // While the restart waits for a call, leaving is still possible and keeps the call.
-        if self.checking && !self.app.read(cx).relaunch_waits_for_call() {
+        if self.app.read(cx).checking_email && !self.app.read(cx).relaunch_waits_for_call() {
             return;
         }
         let app = self.app.clone();
@@ -80,15 +80,13 @@ impl ColdStartEmailPrompt {
     }
 
     fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.checking {
+        if self.app.read(cx).checking_email {
             return;
         }
         let email = self.email(cx);
         if email.is_empty() {
             return;
         }
-        self.checking = true;
-        cx.notify();
         self.app
             .update(cx, |state, cx| state.submit_cold_start_email(email, cx));
         // The app relaunches once the realm lookup finishes; nothing more to drive here.
@@ -97,7 +95,7 @@ impl ColdStartEmailPrompt {
 
 impl Render for ColdStartEmailPrompt {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let checking = self.checking;
+        let checking = self.app.read(cx).checking_email;
         let waiting = self.app.read(cx).relaunch_waits_for_call();
         let cancel = self.added_account(cx).map(|_| {
             Button::new("cold-start-email-cancel")

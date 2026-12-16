@@ -496,6 +496,21 @@ mod tests {
     }
 
     #[test]
+    fn restart_and_email_waiting_notices_are_translated() {
+        for (code, keys) in catalogs() {
+            for key in [
+                "notice.restart_after_call",
+                "auth.email_prompt.waiting_for_call",
+            ] {
+                assert!(
+                    keys.get(key).is_some_and(|text| !text.trim().is_empty()),
+                    "{code} missing {key}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn locale_files_share_placeholders_and_german_is_complete() {
         let catalogs = catalogs();
         let english = &catalogs["en"];

@@ -200,11 +200,18 @@ pub struct ToastModel {
     pub urgent: bool,
     /// Set for a message of an org the window does not show; clicking switches to that org.
     pub org: Option<app_base::orgs::Org>,
-    /// The loaded org whose state the message came from, when the window does not show it.
+    /// Account and tenant prefix for grouping, dismissal and desktop history.
+    pub scope: String,
+    /// Owner of a watched guest. Only a loaded source can send replies.
+    pub watched_owner: Option<gpui_kit::Entity<crate::app_state::AppState>>,
     pub source: Option<gpui_kit::Entity<crate::app_state::AppState>>,
 }
 
 impl ToastModel {
+    pub fn conversation_key(&self) -> String {
+        format!("{}{}", self.scope, self.conversation_id)
+    }
+
     /// A message of an org that only its watch keeps live: nothing here can reply or mark it read.
     pub fn watched(&self) -> bool {
         self.org.is_some() && self.source.is_none()
@@ -326,6 +333,8 @@ impl ToastStack {
             status_change: false,
             urgent: incoming.is_urgent(),
             org: None,
+            scope: String::new(),
+            watched_owner: None,
             source: None,
         });
         PushOutcome {
@@ -367,6 +376,8 @@ impl ToastStack {
             status_change: false,
             urgent: false,
             org: None,
+            scope: String::new(),
+            watched_owner: None,
             source: None,
         });
         self.next_id
@@ -405,6 +416,8 @@ impl ToastStack {
             status_change: true,
             urgent: false,
             org: None,
+            scope: String::new(),
+            watched_owner: None,
             source: None,
         });
         self.next_id
@@ -445,6 +458,8 @@ impl ToastStack {
             status_change: false,
             urgent: false,
             org: Some(message.org.clone()),
+            scope: String::new(),
+            watched_owner: None,
             source: None,
         });
         self.next_id

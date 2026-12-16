@@ -57,12 +57,21 @@ impl Accounts {
         accounts
     }
 
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+    fn stage(&self, path: &Path) -> std::io::Result<tempfile::NamedTempFile> {
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::create_dir_all(parent)?;
+        if path.is_dir() {
+            return Err(std::io::Error::other("account registry is a directory"));
         }
-        let bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::other)?;
-        std::fs::write(path, bytes)
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        serde_json::to_writer_pretty(&mut file, self).map_err(std::io::Error::other)?;
+        file.as_file().sync_all()?;
+        Ok(file)
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        self.stage(path)?.persist(path)?;
+        Ok(())
     }
 
     /// A slot name for a new account: the first `account-<n>` that is neither listed, nor the
@@ -97,26 +106,24 @@ impl Accounts {
         }
     }
 
-    /// Signs `name` out: takes it off the list and saves that, then runs `restart`, which
-    /// leaves the sign-out marker and starts the next process. When the save or the restart
-    /// fails, the list is as before, in memory and on disk, so the account can be signed out
-    /// again. A start that finds `name` pending without its marker finishes the sign-out anyway.
+    /// Stage the list without changing the live file. The slot marker commits the sign-out.
+    /// A failed restart needs no rollback write. Startup also checks markers on listed slots
+    /// in case the process exits between the marker and the registry rename.
     pub fn sign_out(
         &mut self,
         path: &Path,
         name: &str,
         restart: impl FnOnce() -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        let before = self.clone();
-        self.remove(name, true);
-        if let Err(error) = self.save(path) {
-            *self = before;
-            return Err(error);
-        }
-        if let Err(error) = restart() {
-            *self = before;
-            let _ = self.save(path);
-            return Err(error);
+        let mut next = self.clone();
+        next.remove(name, true);
+        let staged = next.stage(path)?;
+        restart()?;
+        *self = next;
+        if let Err(error) = staged.persist(path) {
+            crate::diagnostics::record(format!(
+                "sign-out committed, registry update deferred: {error}"
+            ));
         }
         Ok(())
     }
@@ -182,6 +189,7 @@ mod tests {
 
         // The marker or the next process could not be made.
         let failed = accounts.sign_out(&path, "account-2", || {
+            assert_eq!(Accounts::load(&path, &process), listed);
             Err(std::io::Error::other("spawn failed"))
         });
         assert!(failed.is_err());
@@ -201,6 +209,20 @@ mod tests {
         let reloaded = Accounts::load(&path, &process);
         assert!(reloaded.list.is_empty() && reloaded.shown.is_none());
         assert_eq!(reloaded.signing_out, vec!["account-2"]);
+    }
+
+    #[test]
+    fn interrupted_registry_write_preserves_the_previous_file() {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join(super::ACCOUNTS_FILE);
+        let mut original = Accounts::default();
+        original.add("account-2");
+        original.save(&path).unwrap();
+        let mut staged = Accounts::default().stage(&path).unwrap();
+        staged.write_all(b"partial").unwrap();
+        drop(staged);
+        assert_eq!(Accounts::load(&path, &Account::default()), original);
     }
 
     #[test]
