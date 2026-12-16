@@ -47,6 +47,8 @@ pub(crate) const ACCOUNTS_TAG: &str = "shell/title-bar/accounts";
 const ORG_NAME_TAG: &str = "shell/title-bar/own-status/org-name";
 const ORG_NAME_INSET: f32 = 8.;
 const ORG_NAME_MAX_WIDTH: f32 = 180.;
+/// Narrower windows leave the org name out of the title bar.
+pub(crate) const ORG_NAME_MIN_WINDOW_WIDTH: f32 = 900.;
 
 /// The warning sign Teams puts on an org that needs the user to sign in again, with its tooltip.
 fn sign_in_sign(id: &'static str) -> Stateful<Div> {
@@ -88,7 +90,13 @@ struct MenuContext {
     summary: StateSummary,
 }
 
-pub fn own_status_button(app: &Entity<AppState>, state: &AppState) -> Option<AnyElement> {
+/// `wide` when the window has room for the org name beside the picture; a narrow window keeps
+/// that room for the search.
+pub fn own_status_button(
+    app: &Entity<AppState>,
+    state: &AppState,
+    wide: bool,
+) -> Option<AnyElement> {
     let person = state.directory.me.clone()?;
     let presence = state.directory.presence_of(&person.user_id);
     let summary = state_summary(&state.own_status, state.own_presence_kind(), &Local::now());
@@ -119,7 +127,7 @@ pub fn own_status_button(app: &Entity<AppState>, state: &AppState) -> Option<Any
     let org_name = state
         .org()
         .map(|org| org.name.clone())
-        .filter(|name| !name.is_empty());
+        .filter(|name| wide && !name.is_empty());
     let named = org_name.is_some();
     let button = Button::new("title-own-status")
         .tooltip(version_tooltip())

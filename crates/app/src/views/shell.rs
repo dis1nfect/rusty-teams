@@ -1497,6 +1497,8 @@ impl AppShell {
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let wide_title_bar = f32::from(window.viewport_size().width)
+            >= super::status_menu::ORG_NAME_MIN_WINDOW_WIDTH;
         let open_dialogs = [
             self.state.read(cx).task_dialog.is_some(),
             self.forward_dialog.is_some(),
@@ -1599,7 +1601,7 @@ impl Render for AppShell {
                     cx.listener(|this, _, _, cx| this.restart_into_update(cx)),
                 ),
                 Some(settings_more_button(&self.state)),
-                own_status_button(&self.state, state)
+                own_status_button(&self.state, state, wide_title_bar)
                     .or_else(|| accounts_button(&self.state, &*cx)),
             ]
             .into_iter()
