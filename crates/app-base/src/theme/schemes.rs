@@ -33,7 +33,7 @@ impl Shade {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Palette {
     pub shade: Shade,
     pub background: u32,
@@ -88,6 +88,123 @@ pub struct Palette {
     pub inline_code_border: u32,
     pub code_frame: u32,
     pub table_header: u32,
+}
+
+impl Palette {
+    /// The color names a mod theme may set (ADR 0044): the palette's field names.
+    pub const COLOR_NAMES: [&'static str; 51] = [
+        "background",
+        "surface",
+        "surface_raised",
+        "row_hover",
+        "popup",
+        "popup_hover",
+        "popup_nested",
+        "popup_nested_hover",
+        "reply_surface",
+        "border",
+        "border_strong",
+        "foreground",
+        "text_strong",
+        "text_soft",
+        "text_muted",
+        "text_faint",
+        "accent",
+        "accent_text",
+        "accent_soft",
+        "accent_strong",
+        "on_accent",
+        "bubble_own",
+        "bubble_other",
+        "reaction_on_own",
+        "mention_background",
+        "mention_background_own",
+        "own_meta",
+        "own_read",
+        "drop_background",
+        "selection",
+        "rule_own",
+        "badge_muted",
+        "toast_mention",
+        "green",
+        "red",
+        "red_soft",
+        "red_tint",
+        "amber",
+        "out_of_office",
+        "close_button_hover",
+        "close_button_pressed",
+        "meeting_avatar",
+        "bot_avatar",
+        "code_surface",
+        "code_header_border",
+        "inline_code_fill",
+        "inline_code_fill_own",
+        "quote_fill",
+        "inline_code_border",
+        "code_frame",
+        "table_header",
+    ];
+
+    /// Sets the color `name` to `value` (0xRRGGBB). False for a name the palette does not have.
+    pub fn set_color(&mut self, name: &str, value: u32) -> bool {
+        let slot = match name {
+            "background" => &mut self.background,
+            "surface" => &mut self.surface,
+            "surface_raised" => &mut self.surface_raised,
+            "row_hover" => &mut self.row_hover,
+            "popup" => &mut self.popup,
+            "popup_hover" => &mut self.popup_hover,
+            "popup_nested" => &mut self.popup_nested,
+            "popup_nested_hover" => &mut self.popup_nested_hover,
+            "reply_surface" => &mut self.reply_surface,
+            "border" => &mut self.border,
+            "border_strong" => &mut self.border_strong,
+            "foreground" => &mut self.foreground,
+            "text_strong" => &mut self.text_strong,
+            "text_soft" => &mut self.text_soft,
+            "text_muted" => &mut self.text_muted,
+            "text_faint" => &mut self.text_faint,
+            "accent" => &mut self.accent,
+            "accent_text" => &mut self.accent_text,
+            "accent_soft" => &mut self.accent_soft,
+            "accent_strong" => &mut self.accent_strong,
+            "on_accent" => &mut self.on_accent,
+            "bubble_own" => &mut self.bubble_own,
+            "bubble_other" => &mut self.bubble_other,
+            "reaction_on_own" => &mut self.reaction_on_own,
+            "mention_background" => &mut self.mention_background,
+            "mention_background_own" => &mut self.mention_background_own,
+            "own_meta" => &mut self.own_meta,
+            "own_read" => &mut self.own_read,
+            "drop_background" => &mut self.drop_background,
+            "selection" => &mut self.selection,
+            "rule_own" => &mut self.rule_own,
+            "badge_muted" => &mut self.badge_muted,
+            "toast_mention" => &mut self.toast_mention,
+            "green" => &mut self.green,
+            "red" => &mut self.red,
+            "red_soft" => &mut self.red_soft,
+            "red_tint" => &mut self.red_tint,
+            "amber" => &mut self.amber,
+            "out_of_office" => &mut self.out_of_office,
+            "close_button_hover" => &mut self.close_button_hover,
+            "close_button_pressed" => &mut self.close_button_pressed,
+            "meeting_avatar" => &mut self.meeting_avatar,
+            "bot_avatar" => &mut self.bot_avatar,
+            "code_surface" => &mut self.code_surface,
+            "code_header_border" => &mut self.code_header_border,
+            "inline_code_fill" => &mut self.inline_code_fill,
+            "inline_code_fill_own" => &mut self.inline_code_fill_own,
+            "quote_fill" => &mut self.quote_fill,
+            "inline_code_border" => &mut self.inline_code_border,
+            "code_frame" => &mut self.code_frame,
+            "table_header" => &mut self.table_header,
+            _ => return false,
+        };
+        *slot = value;
+        true
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -452,8 +569,45 @@ pub fn active_shade() -> Shade {
         .unwrap_or_else(|| Shade::from_index(ACTIVE_SHADE.load(Ordering::Relaxed)))
 }
 
+/// The palettes of the enabled mod theme (ADR 0044): dark and light. High contrast stays as it
+/// is, for accessibility.
+static MOD_PALETTES: std::sync::RwLock<Option<(&'static Palette, &'static Palette)>> =
+    std::sync::RwLock::new(None);
+
+/// Installs the dark and light palettes of a mod theme, or removes it with `None`. A mod
+/// palette is made once per change of the enabled mods and lives until the app quits.
+pub fn set_mod_palettes(palettes: Option<(Palette, Palette)>) {
+    let leaked = palettes.map(|(dark, light)| {
+        let dark: &'static Palette = Box::leak(Box::new(dark));
+        let light: &'static Palette = Box::leak(Box::new(light));
+        (dark, light)
+    });
+    *MOD_PALETTES
+        .write()
+        .unwrap_or_else(|poison| poison.into_inner()) = leaked;
+}
+
+fn mod_palette(shade: Shade) -> Option<&'static Palette> {
+    let palettes = *MOD_PALETTES
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let (dark, light) = palettes?;
+    match shade {
+        Shade::Dark => Some(dark),
+        Shade::Light => Some(light),
+        Shade::HighContrast => None,
+    }
+}
+
 pub fn active_palette() -> &'static Palette {
-    active_scheme().palette(active_shade())
+    let shade = active_shade();
+    // A preview of one scheme (a settings thumbnail) shows that scheme, not the mod's.
+    if THREAD_SCHEME.with(Cell::get).is_none()
+        && let Some(palette) = mod_palette(shade)
+    {
+        return palette;
+    }
+    active_scheme().palette(shade)
 }
 
 pub fn set_active_scheme(id: &str) {

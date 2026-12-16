@@ -45,6 +45,16 @@ notice:
   personal_delete_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Nachricht nicht gelöscht"
   personal_reply_unavailable: "Auf persönlichem Teams Free noch nicht verfügbar: Es können nur einfache Chat-Nachrichten gesendet werden"
 settings:
+  mods:
+    intro: "Mods ändern Farben, Benachrichtigungstöne und den Chathintergrund nur auf diesem Computer. Niemand sonst sieht sie."
+    open_folder: "Mod-Ordner öffnen"
+    reload: "Neu laden"
+    installed: "Installierte Mods"
+    empty: "Noch keine Mods. Öffnen Sie den Mod-Ordner, legen Sie einen Mod-Ordner hinein und wählen Sie Neu laden."
+    theme: "Design"
+    sounds: "Töne"
+    chat_background: "Chathintergrund"
+    no_changes: "Ändert nichts"
   search:
     no_results: Keine Einstellungen gefunden
   nav:
@@ -58,6 +68,7 @@ settings:
     devices: Geräte
     agents: Agents
     mcp: MCP
+    mods: "Mods"
     help: Hilfe
     about: Info
     agent_runs: "Agent-Ausführungen"

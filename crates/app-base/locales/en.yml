@@ -45,6 +45,16 @@ notice:
   personal_delete_unavailable: "Not available on personal Teams Free yet: message not deleted"
   personal_reply_unavailable: "Not available on personal Teams Free yet: only plain chat messages can be sent"
 settings:
+  mods:
+    intro: "Mods change the colors, notification sounds and chat background on this computer only. Nobody else sees them."
+    open_folder: "Open mods folder"
+    reload: "Reload"
+    installed: "Installed mods"
+    empty: "No mods yet. Open the mods folder, put a mod folder into it and press Reload."
+    theme: "Theme"
+    sounds: "Sounds"
+    chat_background: "Chat background"
+    no_changes: "Changes nothing"
   search:
     no_results: No settings found
   nav:
@@ -58,6 +68,7 @@ settings:
     devices: Devices
     agents: Agents
     mcp: MCP
+    mods: "Mods"
     help: Help
     about: About
     agent_runs: "Agent runs"

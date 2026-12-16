@@ -2126,6 +2126,16 @@ impl Render for ConversationView {
                     .relative()
                     .flex_1()
                     .min_h_0()
+                    // A mod's chat background, under the messages (ADR 0044).
+                    .children(app_base::mods::active().chat_background.map(|background| {
+                        img(super::image_memory::bounded(background.image))
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(background.opacity)
+                    }))
                     .child(record_bounds(&self.timeline_bounds, timeline_top_inset))
                     .on_scroll_wheel(cx.listener(|this, _, _, cx| {
                         this.close_reaction_details(cx);

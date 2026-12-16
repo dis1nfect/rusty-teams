@@ -45,6 +45,16 @@ notice:
   personal_delete_unavailable: "Pas encore disponible sur Teams Free personnel : message non supprimé"
   personal_reply_unavailable: "Pas encore disponible sur Teams Free personnel : seuls les messages de conversation simples peuvent être envoyés"
 settings:
+  mods:
+    intro: "Les mods changent les couleurs, les sons de notification et l'arrière-plan des conversations sur cet ordinateur uniquement. Personne d'autre ne les voit."
+    open_folder: "Ouvrir le dossier des mods"
+    reload: "Recharger"
+    installed: "Mods installés"
+    empty: "Aucun mod pour le moment. Ouvrez le dossier des mods, placez-y le dossier d'un mod, puis choisissez Recharger."
+    theme: "Thème"
+    sounds: "Sons"
+    chat_background: "Arrière-plan des conversations"
+    no_changes: "Ne change rien"
   search:
     no_results: Aucun paramètre trouvé
   nav:
@@ -58,6 +68,7 @@ settings:
     devices: Appareils
     agents: Agents
     mcp: MCP
+    mods: "Mods"
     help: Aide
     about: À propos
     agent_runs: "Exécutions des agents"

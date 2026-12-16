@@ -412,6 +412,7 @@ mod frames {
         SettingsSection::Devices,
         SettingsSection::Agents,
         SettingsSection::Mcp,
+        SettingsSection::Mods,
         SettingsSection::Help,
         SettingsSection::About,
     ];

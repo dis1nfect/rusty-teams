@@ -44,6 +44,7 @@ Feature parity with the Microsoft Teams desktop client.
 | Sign out | Partial | Account card, top right as in Teams. Asks, hangs up a call, restarts and removes the session and the account's caches from the device before the sign-in shows (ADR 0029). The removal is checked on Linux with a test data folder; a live sign-out and Windows and macOS not run yet |
 | Several accounts side by side | Partial | `teams --account <name>` runs another Microsoft account as its own instance: own data, sign-in browser profile and port, window, tray icon and autostart entry, the account named in the title bar (ADR 0030). Started from the command line or a launcher. Windows not run |
 | Several accounts in one window | Partial | Account menu lists the other accounts with their unread chats and "Add another account"; picking one switches in place, the others keep syncing behind it with toasts, rings and reminders, one call at a time across accounts (ADR 0043). Added accounts are account slots of ADR 0030 in this process; adding one asks for the email, then restarts once to sign it in. Unit test written; not built or run yet |
+| Mods | Partial | Settings > Mods: folders in the data folder change colors, notification sounds and the chat background on this computer only (ADR 0044, docs/mods.md). Unit tested; not yet seen on screen |
 
 ## Chat list
 

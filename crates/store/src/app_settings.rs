@@ -22,6 +22,7 @@ const KEYS: &[&str] = &[
     "main_window_bounds",
     "mcp.settings",
     "mcp_servers",
+    "mods.enabled",
     "notifications.settings",
     "notify_paused_until",
     "prejoin_options",

@@ -57,6 +57,8 @@ fn restyle(cx: &mut App) {
     if theme::scheme().id != scheme || theme::shade() != shade {
         theme::set_active_scheme(scheme);
         theme::set_active_shade(shade);
+        // A mod theme without its own base follows the scheme (ADR 0044).
+        app_base::mods::set_active(app_base::mods::active());
         theme::apply(cx);
     }
     cx.refresh_windows();

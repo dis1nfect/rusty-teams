@@ -37,6 +37,7 @@ pub mod linux_gpu;
 mod linux_idle;
 #[cfg(target_os = "linux")]
 pub mod linux_mic_mute;
+pub mod mods;
 pub mod native_dumps;
 pub mod notify;
 pub mod open_link;
