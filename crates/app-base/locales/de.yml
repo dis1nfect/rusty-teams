@@ -2635,3 +2635,10 @@ errors:
     devtools: "DevTools: %{error}"
     parse: "unerwartete Antwort: %{error}"
     launch: "Start fehlgeschlagen: %{error}"
+other_activity:
+  title: "Aktivitäten in anderen Konten und Organisationen"
+  unread: "Ungelesen"
+  channels: "Kanäle"
+  chats: "Chats"
+  empty: "Wir konnten keine Ergebnisse finden."
+  new_messages: "Neue Nachrichten"

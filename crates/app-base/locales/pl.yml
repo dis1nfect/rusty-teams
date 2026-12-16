@@ -939,3 +939,10 @@ typing:
   tooltip_two: "%{first} i %{second} piszą"
   tooltip_many: Piszą
   many: "Liczba piszących osób: %{count}..."
+other_activity:
+  title: "Aktywność na innych kontach i w organizacjach"
+  unread: "Nieprzeczytane"
+  channels: "Kanały"
+  chats: "Czaty"
+  empty: "Nie znaleźliśmy żadnych wyników."
+  new_messages: "Nowe wiadomości"

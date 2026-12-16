@@ -853,3 +853,10 @@ text_viewer:
   open_in_browser: Abrir no navegador
   cant_preview: Não é possível visualizar este arquivo.
   failed: "Não foi possível carregar o arquivo: %{detail}"
+other_activity:
+  title: "Atividade em outras contas e organizações"
+  unread: "Não lidas"
+  channels: "Canais"
+  chats: "Chats"
+  empty: "Não encontramos nenhum resultado."
+  new_messages: "Novas mensagens"

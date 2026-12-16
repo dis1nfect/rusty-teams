@@ -2633,3 +2633,10 @@ errors:
     devtools: "devtools : %{error}"
     parse: "réponse inattendue : %{error}"
     launch: "échec du lancement : %{error}"
+other_activity:
+  title: "Activité dans d'autres comptes et organisations"
+  unread: "Non lu"
+  channels: "Canaux"
+  chats: "Conversations"
+  empty: "Nous n'avons trouvé aucun résultat."
+  new_messages: "Nouveaux messages"
